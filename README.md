@@ -25,3 +25,4 @@ npm run build
 ```
 
 Configuration prête dans `vercel.json` (SPA rewrite pour `/coach` et cache PWA optimisé).
+

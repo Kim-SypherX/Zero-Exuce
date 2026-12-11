@@ -24,6 +24,7 @@ import {
   CommunityChannel,
   CommunitySettings,
   FocusWorkoutCard,
+  ModerationLogEntry,
   WorkoutTemplate,
 } from '../types';
 import {
@@ -34,6 +35,17 @@ import {
   saveCoachSession,
   verifyCoachCredentials,
 } from '../engine/coachAuth';
+import {
+  clearCoachToken,
+  coachLoginRemote,
+  coachLogoutRemote,
+  coachUpdateCredentialsRemote,
+  coachValidateSessionRemote,
+  fetchCoachModerationLogs,
+  getStoredCoachToken,
+  saveCoachToken,
+} from '../lib/supabaseService';
+import { isSupabaseConfigured } from '../lib/supabase';
 import { COACH_AVATAR_URL, COACH_NAME, MuteDuration } from '../engine/communityEngine';
 import { BrandLogo } from './BrandLogo';
 import { AthleteAvatar } from './AthleteAvatar';
@@ -87,6 +99,7 @@ interface CoachPortalAppProps {
   onUnbanMember: (memberId: string) => void;
   onUpdateCommunitySettings: (patch: Partial<CommunitySettings>) => void;
   onSetCoachAdminFlag: (enabled: boolean) => void;
+  onHydrateModerationLogs: (logs: ModerationLogEntry[]) => void;
 }
 
 export const CoachPortalApp: React.FC<CoachPortalAppProps> = ({
@@ -119,10 +132,15 @@ export const CoachPortalApp: React.FC<CoachPortalAppProps> = ({
   onUnbanMember,
   onUpdateCommunitySettings,
   onSetCoachAdminFlag,
+  onHydrateModerationLogs,
 }) => {
   const [authenticated, setAuthenticated] = useState<boolean>(() =>
-    isCoachSessionValid(state.coachAuth)
+    isSupabaseConfigured ? false : isCoachSessionValid(state.coachAuth)
   );
+  const [checkingSession, setCheckingSession] = useState<boolean>(
+    () => isSupabaseConfigured && Boolean(getStoredCoachToken())
+  );
+  const [authSubmitting, setAuthSubmitting] = useState(false);
   const [portalTab, setPortalTab] = useState<PortalTab>('categories');
 
   // Login form state
@@ -140,6 +158,44 @@ export const CoachPortalApp: React.FC<CoachPortalAppProps> = ({
   const [secMessage, setSecMessage] = useState<{ ok: boolean; text: string } | null>(null);
   const [copiedUrl, setCopiedUrl] = useState(false);
 
+  // Validate stored server session on mount when Supabase is active
+  React.useEffect(() => {
+    if (!isSupabaseConfigured) return;
+    const token = getStoredCoachToken();
+    if (!token) {
+      setCheckingSession(false);
+      return;
+    }
+    let cancelled = false;
+    coachValidateSessionRemote(token)
+      .then((res) => {
+        if (cancelled) return;
+        if (res.valid) {
+          if (res.username) setNewUsername(res.username);
+          setAuthenticated(true);
+        } else {
+          clearCoachToken();
+          setAuthenticated(false);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setCheckingSession(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Load private moderation logs when authenticated
+  React.useEffect(() => {
+    if (!authenticated || !isSupabaseConfigured) return;
+    const token = getStoredCoachToken();
+    if (!token) return;
+    fetchCoachModerationLogs(token).then((logs) => {
+      if (logs) onHydrateModerationLogs(logs);
+    });
+  }, [authenticated, portalTab]);
+
   // Keep Coach admin flag synced ONLY while authenticated inside the isolated portal
   React.useEffect(() => {
     onSetCoachAdminFlag(authenticated);
@@ -148,38 +204,80 @@ export const CoachPortalApp: React.FC<CoachPortalAppProps> = ({
     };
   }, [authenticated]);
 
-  const handleLogin = (e: React.FormEvent) => {
+  const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
+    setLoginError(null);
+    if (isSupabaseConfigured) {
+      setAuthSubmitting(true);
+      const res = await coachLoginRemote(loginUser, loginPass);
+      setAuthSubmitting(false);
+      if (!res.ok || !res.sessionToken) {
+        setLoginError('Identifiants incorrects. Accès strictement réservé à Coach ZE.');
+        return;
+      }
+      saveCoachToken(res.sessionToken, rememberDevice);
+      if (res.username) setNewUsername(res.username);
+      playSetCompleteCue();
+      setAuthenticated(true);
+      setLoginPass('');
+      return;
+    }
+
     if (!verifyCoachCredentials(loginUser, loginPass, state.coachAuth)) {
       setLoginError('Identifiants incorrects. Accès strictement réservé à Coach ZE.');
       return;
     }
-    setLoginError(null);
     saveCoachSession(state.coachAuth, rememberDevice);
     playSetCompleteCue();
     setAuthenticated(true);
     setLoginPass('');
   };
 
-  const handleLogout = () => {
+  const handleLogout = async () => {
+    const token = getStoredCoachToken();
+    clearCoachToken();
     clearCoachSession();
     onSetCoachAdminFlag(false);
     setAuthenticated(false);
     setLoginPass('');
+    if (isSupabaseConfigured && token) {
+      await coachLogoutRemote(token);
+    }
   };
 
-  const handleUpdateCredentials = (e: React.FormEvent) => {
+  const handleUpdateCredentials = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!verifyCoachCredentials(state.coachAuth.username, curPass, state.coachAuth)) {
-      setSecMessage({ ok: false, text: 'Mot de passe actuel incorrect.' });
-      return;
-    }
     if (newPass.length < 6) {
       setSecMessage({ ok: false, text: 'Le nouveau mot de passe doit contenir au moins 6 caractères.' });
       return;
     }
     if (newPass !== confirmPass) {
       setSecMessage({ ok: false, text: 'La confirmation ne correspond pas.' });
+      return;
+    }
+
+    if (isSupabaseConfigured) {
+      const token = getStoredCoachToken();
+      if (!token) {
+        setSecMessage({ ok: false, text: 'Session Coach expirée. Reconnecte-toi.' });
+        return;
+      }
+      const res = await coachUpdateCredentialsRemote(token, curPass, newUsername, newPass);
+      if (!res.ok || !res.sessionToken) {
+        setSecMessage({ ok: false, text: res.error || 'Mot de passe actuel incorrect.' });
+        return;
+      }
+      saveCoachToken(res.sessionToken, rememberDevice);
+      setCurPass('');
+      setNewPass('');
+      setConfirmPass('');
+      playSetCompleteCue();
+      setSecMessage({ ok: true, text: 'Identifiants mis à jour sur le serveur.' });
+      return;
+    }
+
+    if (!verifyCoachCredentials(state.coachAuth.username, curPass, state.coachAuth)) {
+      setSecMessage({ ok: false, text: 'Mot de passe actuel incorrect.' });
       return;
     }
     const updated = createCoachCredentials(newUsername, newPass);
@@ -194,6 +292,14 @@ export const CoachPortalApp: React.FC<CoachPortalAppProps> = ({
 
   const portalUrl =
     typeof window !== 'undefined' ? `${window.location.origin}/coach` : '/coach';
+
+  if (checkingSession) {
+    return (
+      <div className="min-h-screen bg-[#09090B] text-zinc-400 flex items-center justify-center text-xs font-bold uppercase tracking-widest">
+        Vérification de la session Coach...
+      </div>
+    );
+  }
 
   // =========================================================================
   // GATE 1: ISOLATED LOGIN SCREEN (ONLY VALID CREDENTIALS CAN PASS!)
@@ -283,9 +389,11 @@ export const CoachPortalApp: React.FC<CoachPortalAppProps> = ({
 
             <button
               type="submit"
-              className="w-full py-3.5 rounded-full bg-amber-500 hover:bg-amber-400 text-zinc-950 font-extrabold text-xs uppercase tracking-wider flex items-center justify-center gap-2 active:scale-95 transition shadow-lg shadow-amber-500/20"
+              disabled={authSubmitting}
+              className="w-full py-3.5 rounded-full bg-amber-500 disabled:opacity-50 hover:bg-amber-400 text-zinc-950 font-extrabold text-xs uppercase tracking-wider flex items-center justify-center gap-2 active:scale-95 transition shadow-lg shadow-amber-500/20"
             >
-              <ShieldCheck className="w-4 h-4" /> Ouvrir le Portail Coach
+              <ShieldCheck className="w-4 h-4" />{' '}
+              {authSubmitting ? 'Vérification...' : 'Ouvrir le Portail Coach'}
             </button>
           </form>
 

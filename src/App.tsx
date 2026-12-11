@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useEffect, useMemo, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Timer,
   Swords,
@@ -24,6 +24,7 @@ import {
   FocusWorkoutCard,
   FriendDuel,
   FriendQuest,
+  ModerationLogEntry,
   ProgressPhoto,
   RankCode,
   RankUpBannerEvent,
@@ -74,6 +75,50 @@ import {
   upsertFocusWorkoutState,
 } from './engine/coachAdminEngine';
 import { ROUTE_EVENT, isCoachPortalRoute } from './engine/coachAuth';
+import { FOCUS_WORKOUTS } from './data/bodyFocusWorkouts';
+import { isSupabaseConfigured } from './lib/supabase';
+import {
+  cheerRankUpRemote,
+  clearMemberIdentity,
+  coachBanMemberRemote,
+  coachDeleteChallengeRemote,
+  coachDeleteCommentRemote,
+  coachDeleteFocusWorkoutRemote,
+  coachDeletePostRemote,
+  coachDeleteProductRemote,
+  coachDeleteWorkoutRemote,
+  coachMuteMemberRemote,
+  coachPublishCommentRemote,
+  coachPublishPostRemote,
+  coachResetFocusWorkoutsRemote,
+  coachToggleChallengeActiveRemote,
+  coachToggleLockCommentsRemote,
+  coachTogglePinPostRemote,
+  coachToggleProductStockRemote,
+  coachUnbanMemberRemote,
+  coachUnmuteMemberRemote,
+  coachUpdateClubSettingsRemote,
+  coachUpsertChallengeRemote,
+  coachUpsertFocusWorkoutRemote,
+  coachUpsertProductRemote,
+  coachUpsertWorkoutRemote,
+  fetchCoachModerationLogs,
+  fetchSharedClubSnapshot,
+  getStoredCoachToken,
+  getStoredMemberIdentity,
+  joinOrProgressChallengeRemote,
+  memberAddCommentRemote,
+  memberCreatePostRemote,
+  memberDeleteOwnCommentRemote,
+  memberDeleteOwnPostRemote,
+  publishRankUpRemote,
+  registerMemberRemote,
+  respectMemberRemote,
+  subscribeToClubRealtime,
+  syncMemberProfileRemote,
+  toggleCommentLikeRemote,
+  togglePostLikeRemote,
+} from './lib/supabaseService';
 import { BrandLogo } from './components/BrandLogo';
 import { WelcomeOnboardingView } from './components/WelcomeOnboardingView';
 import { TrainingHomeView } from './components/TrainingHomeView';
@@ -266,6 +311,103 @@ export function App() {
       // ignore
     }
   }, [state]);
+
+  // --- LIVE SUPABASE SYNC & REALTIME SUBSCRIPTION ---
+  const refreshFromSupabase = useCallback(async () => {
+    if (!isSupabaseConfigured) return;
+    const identity = getStoredMemberIdentity();
+    const snap = await fetchSharedClubSnapshot(identity?.memberId);
+    if (!snap) return;
+
+    setState((prev) => {
+      // Preserve local optimistic liked/cheered flags so hearts stay highlighted on reload
+      const likedPostIds = new Set(
+        prev.communityPosts.filter((p) => p.likedByUser).map((p) => p.id)
+      );
+      const likedCommentIds = new Set(
+        prev.communityPosts.flatMap((p) =>
+          p.comments.filter((c) => c.likedByUser).map((c) => c.id)
+        )
+      );
+      const cheeredRankIds = new Set(
+        prev.rankUpFeed.filter((e) => e.cheeredByUser).map((e) => e.id)
+      );
+      const cheeredSquadIds = new Set(
+        prev.squad.filter((m) => m.cheeredByUser).map((m) => m.id)
+      );
+
+      return {
+        ...prev,
+        profile: snap.selfRestriction
+          ? {
+              ...prev.profile,
+              isMuted: snap.selfRestriction.isMuted,
+              mutedUntil: snap.selfRestriction.mutedUntil,
+              muteReason: snap.selfRestriction.muteReason,
+              isBanned: snap.selfRestriction.isBanned,
+              banReason: snap.selfRestriction.banReason,
+              bannedAt: snap.selfRestriction.bannedAt,
+            }
+          : prev.profile,
+        squad: snap.squad.map((m) => ({
+          ...m,
+          cheeredByUser: cheeredSquadIds.has(m.id),
+        })),
+        focusWorkouts:
+          snap.focusWorkouts.length > 0 ? snap.focusWorkouts : prev.focusWorkouts,
+        coachWorkouts: snap.coachWorkouts,
+        coachChallenges: snap.coachChallenges,
+        shopProducts: snap.shopProducts.length > 0 ? snap.shopProducts : prev.shopProducts,
+        shopWhatsappPhone: snap.shopWhatsappPhone,
+        communitySettings: snap.communitySettings,
+        communityPosts: snap.communityPosts.map((p) => ({
+          ...p,
+          likedByUser: likedPostIds.has(p.id),
+          comments: p.comments.map((c) => ({
+            ...c,
+            likedByUser: likedCommentIds.has(c.id),
+          })),
+        })),
+        rankUpFeed: snap.rankUpFeed.map((e) => ({
+          ...e,
+          cheeredByUser: cheeredRankIds.has(e.id),
+        })),
+      };
+    });
+
+    const coachToken = getStoredCoachToken();
+    if (coachToken && isCoachPortalRoute()) {
+      const logs = await fetchCoachModerationLogs(coachToken);
+      if (logs) {
+        setState((prev) => ({ ...prev, moderationLog: logs }));
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!isSupabaseConfigured) return;
+    void refreshFromSupabase();
+    const unsubscribe = subscribeToClubRealtime(() => {
+      void refreshFromSupabase();
+    });
+    return () => {
+      unsubscribe();
+    };
+  }, [refreshFromSupabase]);
+
+  // Silently register existing pre-Supabase athletes so they get a live member token
+  useEffect(() => {
+    if (!isSupabaseConfigured || !state.hasCreatedAccount || onCoachPortal) return;
+    if (getStoredMemberIdentity()) return;
+    const days = computeConsecutiveDays(
+      state.workouts,
+      state.restDays,
+      state.profile.bonusStreakDays ?? 0
+    ).consecutiveDays;
+    void registerMemberRemote(state.profile, days).then(() => {
+      void refreshFromSupabase();
+    });
+  }, [state.hasCreatedAccount, onCoachPortal]);
 
   useEffect(() => {
     const onOnline = () => setIsOffline(false);
@@ -485,8 +627,32 @@ export function App() {
         toCode: nextRank.code,
         streakDays: nextDays,
       });
+      void publishRankUpRemote({
+        fromCode: prevRank.code,
+        toCode: nextRank.code,
+        toLetter: nextRank.letter,
+        toLevel: nextRank.level,
+        streakDays: nextDays,
+      }).then(() => refreshFromSupabase());
     } else {
       setShareModalWorkout({ workout: completed, justFinished: true });
+    }
+    void syncMemberProfileRemote({
+      consecutiveDays: nextDays,
+      xp: state.profile.xp + completed.xpEarned + (rankedUp ? 120 : 0),
+      statusNote: `Séance « ${completed.name} » validée`,
+    });
+    for (const ch of state.coachChallenges) {
+      if (!ch.isActive || !ch.userJoined || ch.userCompleted) continue;
+      const delta =
+        ch.goalType === 'minutes'
+          ? completed.durationMin
+          : ch.goalType === 'sessions' || ch.goalType === 'days'
+          ? 1
+          : 0;
+      if (delta > 0) {
+        void joinOrProgressChallengeRemote(ch.id, delta);
+      }
     }
   };
 
@@ -586,10 +752,23 @@ export function App() {
         toCode: nextRank.code,
         streakDays: nextDays,
       });
+      void publishRankUpRemote({
+        fromCode: prevRank.code,
+        toCode: nextRank.code,
+        toLetter: nextRank.letter,
+        toLevel: nextRank.level,
+        streakDays: nextDays,
+      }).then(() => refreshFromSupabase());
     }
+    void syncMemberProfileRemote({
+      consecutiveDays: nextDays,
+      xp: state.profile.xp + 40 + (rankedUp ? 120 : 0),
+    });
   };
 
   const handleCheerRankUp = (eventId: string) => {
+    const already = state.rankUpFeed.find((e) => e.id === eventId)?.cheeredByUser;
+    if (already) return;
     setState((prev) => ({
       ...prev,
       rankUpFeed: prev.rankUpFeed.map((e) =>
@@ -598,9 +777,12 @@ export function App() {
           : e
       ),
     }));
+    void cheerRankUpRemote(eventId);
   };
 
   const handleRespectMember = (memberId: string) => {
+    const already = state.squad.find((m) => m.id === memberId)?.cheeredByUser;
+    if (already) return;
     setState((prev) => ({
       ...prev,
       squad: prev.squad.map((m) =>
@@ -609,6 +791,7 @@ export function App() {
           : m
       ),
     }));
+    void respectMemberRemote(memberId);
   };
 
   const handleAddQuest = (quest: FriendQuest) => {
@@ -704,10 +887,14 @@ export function App() {
     setState((prev) => ({ ...prev, duels: [duel, ...prev.duels] }));
   };
 
-  // --- Community & Coach Moderation Handlers ---
+  // --- Community & Coach Moderation Handlers (Optimistic + Supabase RPC) ---
   const handleToggleCoachAdmin = (enabled: boolean) => {
     setState((prev) => ({ ...prev, isCoachAdminView: enabled }));
   };
+
+  const handleHydrateModerationLogs = useCallback((logs: ModerationLogEntry[]) => {
+    setState((prev) => ({ ...prev, moderationLog: logs }));
+  }, []);
 
   const handleCreatePost = (input: {
     content: string;
@@ -717,57 +904,103 @@ export function App() {
     pinImmediately?: boolean;
   }) => {
     setState((prev) => createCommunityPostState(prev, input));
+    if (onCoachPortal && state.isCoachAdminView) {
+      void coachPublishPostRemote(input).then(() => refreshFromSupabase());
+    } else {
+      void memberCreatePostRemote({
+        ...input,
+        rankCode: streakRank.current.code,
+      }).then(() => refreshFromSupabase());
+    }
   };
 
   const handleDeletePost = (postId: string) => {
     setState((prev) => deleteCommunityPostState(prev, postId));
+    if (onCoachPortal && state.isCoachAdminView) {
+      void coachDeletePostRemote(postId).then(() => refreshFromSupabase());
+    } else {
+      void memberDeleteOwnPostRemote(postId).then(() => refreshFromSupabase());
+    }
   };
 
   const handleTogglePinPost = (postId: string) => {
     setState((prev) => togglePinPostState(prev, postId));
+    if (onCoachPortal && state.isCoachAdminView) {
+      void coachTogglePinPostRemote(postId).then(() => refreshFromSupabase());
+    }
   };
 
   const handleToggleLockComments = (postId: string) => {
     setState((prev) => toggleLockCommentsState(prev, postId));
+    if (onCoachPortal && state.isCoachAdminView) {
+      void coachToggleLockCommentsRemote(postId).then(() => refreshFromSupabase());
+    }
   };
 
   const handleToggleLikePost = (postId: string) => {
+    const existing = state.communityPosts.find((p) => p.id === postId);
+    const delta: 1 | -1 = existing?.likedByUser ? -1 : 1;
     setState((prev) => toggleLikePostState(prev, postId));
+    void togglePostLikeRemote(postId, delta);
   };
 
   const handleAddComment = (postId: string, content: string) => {
     setState((prev) => addCommentState(prev, postId, content));
+    if (onCoachPortal && state.isCoachAdminView) {
+      void coachPublishCommentRemote(postId, content).then(() => refreshFromSupabase());
+    } else {
+      void memberAddCommentRemote(postId, content, streakRank.current.code).then(() =>
+        refreshFromSupabase()
+      );
+    }
   };
 
   const handleDeleteComment = (postId: string, commentId: string) => {
     setState((prev) => deleteCommentState(prev, postId, commentId));
+    if (onCoachPortal && state.isCoachAdminView) {
+      void coachDeleteCommentRemote(commentId).then(() => refreshFromSupabase());
+    } else {
+      void memberDeleteOwnCommentRemote(commentId).then(() => refreshFromSupabase());
+    }
   };
 
   const handleToggleLikeComment = (postId: string, commentId: string) => {
+    const cmt = state.communityPosts
+      .find((p) => p.id === postId)
+      ?.comments.find((c) => c.id === commentId);
+    const delta: 1 | -1 = cmt?.likedByUser ? -1 : 1;
     setState((prev) => toggleLikeCommentState(prev, postId, commentId));
+    void toggleCommentLikeRemote(commentId, delta);
   };
 
   const handleMuteMember = (memberId: string, duration: MuteDuration, reason?: string) => {
     setState((prev) => muteMemberState(prev, memberId, duration, reason));
+    void coachMuteMemberRemote(memberId, duration, reason).then(() => refreshFromSupabase());
   };
 
   const handleUnmuteMember = (memberId: string) => {
     setState((prev) => unmuteMemberState(prev, memberId));
+    void coachUnmuteMemberRemote(memberId).then(() => refreshFromSupabase());
   };
 
   const handleBanMember = (memberId: string, reason?: string, purgeContent?: boolean) => {
     setState((prev) => banMemberState(prev, memberId, reason, purgeContent));
+    void coachBanMemberRemote(memberId, reason, purgeContent).then(() =>
+      refreshFromSupabase()
+    );
   };
 
   const handleUnbanMember = (memberId: string) => {
     setState((prev) => unbanMemberState(prev, memberId));
+    void coachUnbanMemberRemote(memberId).then(() => refreshFromSupabase());
   };
 
   const handleUpdateCommunitySettings = (patch: Partial<CommunitySettings>) => {
     setState((prev) => updateCommunitySettingsState(prev, patch));
+    void coachUpdateClubSettingsRemote(patch).then(() => refreshFromSupabase());
   };
 
-  // --- Studio Coach (Challenges, Workouts, Shop) Handlers ---
+  // --- Studio Coach (Challenges, Workouts, Shop, Focus Corps) Handlers ---
   const handleSaveCoachChallenge = (
     challenge: Omit<
       CoachChallenge,
@@ -775,60 +1008,81 @@ export function App() {
     > & { id?: string; announceInClub?: boolean }
   ) => {
     setState((prev) => upsertCoachChallengeState(prev, challenge));
+    void coachUpsertChallengeRemote(challenge).then(() => refreshFromSupabase());
   };
 
   const handleToggleCoachChallengeActive = (challengeId: string) => {
     setState((prev) => toggleCoachChallengeActiveState(prev, challengeId));
+    void coachToggleChallengeActiveRemote(challengeId).then(() => refreshFromSupabase());
   };
 
   const handleDeleteCoachChallenge = (challengeId: string) => {
     setState((prev) => deleteCoachChallengeState(prev, challengeId));
+    void coachDeleteChallengeRemote(challengeId).then(() => refreshFromSupabase());
   };
 
   const handleJoinCoachChallenge = (challengeId: string) => {
     setState((prev) => joinCoachChallengeState(prev, challengeId));
+    void joinOrProgressChallengeRemote(challengeId, 0).then(() => refreshFromSupabase());
   };
 
   const handleLogCoachChallengeProgress = (challengeId: string) => {
+    const ch = state.coachChallenges.find((c) => c.id === challengeId);
     setState((prev) => logCoachChallengeProgressState(prev, challengeId));
+    if (ch) {
+      void joinOrProgressChallengeRemote(challengeId, ch.stepAmount).then(() =>
+        refreshFromSupabase()
+      );
+    }
   };
 
   const handleSaveCoachWorkout = (
     workout: Omit<CoachWorkout, 'id' | 'isCoachOfficial' | 'updatedAt'> & { id?: string }
   ) => {
     setState((prev) => upsertCoachWorkoutState(prev, workout));
+    void coachUpsertWorkoutRemote(workout).then(() => refreshFromSupabase());
   };
 
   const handleDeleteCoachWorkout = (workoutId: string) => {
     setState((prev) => deleteCoachWorkoutState(prev, workoutId));
+    void coachDeleteWorkoutRemote(workoutId).then(() => refreshFromSupabase());
   };
 
   const handleSaveCoachProduct = (product: Omit<CoachProduct, 'id'> & { id?: string }) => {
     setState((prev) => upsertCoachProductState(prev, product));
+    void coachUpsertProductRemote(product).then(() => refreshFromSupabase());
   };
 
   const handleToggleProductStock = (productId: string) => {
     setState((prev) => toggleProductStockState(prev, productId));
+    void coachToggleProductStockRemote(productId).then(() => refreshFromSupabase());
   };
 
   const handleDeleteCoachProduct = (productId: string) => {
     setState((prev) => deleteCoachProductState(prev, productId));
+    void coachDeleteProductRemote(productId).then(() => refreshFromSupabase());
   };
 
   const handleUpdateWhatsappPhone = (phone: string) => {
     setState((prev) => ({ ...prev, shopWhatsappPhone: phone }));
+    void coachUpdateClubSettingsRemote({ shopWhatsappPhone: phone }).then(() =>
+      refreshFromSupabase()
+    );
   };
 
   const handleSaveFocusWorkout = (workout: Omit<FocusWorkoutCard, 'id'> & { id?: string }) => {
     setState((prev) => upsertFocusWorkoutState(prev, workout));
+    void coachUpsertFocusWorkoutRemote(workout).then(() => refreshFromSupabase());
   };
 
   const handleDeleteFocusWorkout = (workoutId: string) => {
     setState((prev) => deleteFocusWorkoutState(prev, workoutId));
+    void coachDeleteFocusWorkoutRemote(workoutId).then(() => refreshFromSupabase());
   };
 
   const handleResetFocusWorkouts = () => {
     setState((prev) => resetFocusWorkoutsState(prev));
+    void coachResetFocusWorkoutsRemote(FOCUS_WORKOUTS).then(() => refreshFromSupabase());
   };
 
   const handleUpdateCoachAuth = (creds: CoachCredentials) => {
@@ -836,11 +1090,12 @@ export function App() {
   };
 
   const handleCompleteSignup = (patch: Partial<UserProfile>) => {
+    const nextProfile: UserProfile = { ...state.profile, ...patch };
     setState((prev) => {
-      const nextProfile: UserProfile = { ...prev.profile, ...patch };
+      const mergedProfile: UserProfile = { ...prev.profile, ...patch };
       return {
         ...prev,
-        profile: nextProfile,
+        profile: mergedProfile,
         hasCreatedAccount: true,
         hasCompletedOnboarding: true,
         friendQuests: prev.friendQuests.map((q) => ({
@@ -849,9 +1104,9 @@ export function App() {
             p.isUser
               ? {
                   ...p,
-                  name: nextProfile.name,
-                  avatarUrl: nextProfile.avatarUrl,
-                  avatarPreset: nextProfile.avatarPreset ?? 'alex',
+                  name: mergedProfile.name,
+                  avatarUrl: mergedProfile.avatarUrl,
+                  avatarPreset: mergedProfile.avatarPreset ?? 'alex',
                 }
               : p
           ),
@@ -860,10 +1115,10 @@ export function App() {
           ev.isUser
             ? {
                 ...ev,
-                name: nextProfile.name,
-                handle: nextProfile.handle,
-                avatarUrl: nextProfile.avatarUrl,
-                avatarPreset: nextProfile.avatarPreset ?? 'alex',
+                name: mergedProfile.name,
+                handle: mergedProfile.handle,
+                avatarUrl: mergedProfile.avatarUrl,
+                avatarPreset: mergedProfile.avatarPreset ?? 'alex',
               }
             : ev
         ),
@@ -871,20 +1126,20 @@ export function App() {
           ...p,
           ...(p.authorId === USER_SELF_ID
             ? {
-                authorName: nextProfile.name,
-                authorHandle: nextProfile.handle,
-                authorAvatarUrl: nextProfile.avatarUrl,
-                authorAvatarPreset: nextProfile.avatarPreset ?? 'alex',
+                authorName: mergedProfile.name,
+                authorHandle: mergedProfile.handle,
+                authorAvatarUrl: mergedProfile.avatarUrl,
+                authorAvatarPreset: mergedProfile.avatarPreset ?? 'alex',
               }
             : {}),
           comments: p.comments.map((c) =>
             c.authorId === USER_SELF_ID
               ? {
                   ...c,
-                  authorName: nextProfile.name,
-                  authorHandle: nextProfile.handle,
-                  authorAvatarUrl: nextProfile.avatarUrl,
-                  authorAvatarPreset: nextProfile.avatarPreset ?? 'alex',
+                  authorName: mergedProfile.name,
+                  authorHandle: mergedProfile.handle,
+                  authorAvatarUrl: mergedProfile.avatarUrl,
+                  authorAvatarPreset: mergedProfile.avatarPreset ?? 'alex',
                 }
               : c
           ),
@@ -892,6 +1147,10 @@ export function App() {
       };
     });
     setTab('training');
+
+    if (isSupabaseConfigured) {
+      void registerMemberRemote(nextProfile, consecutiveDays).then(() => refreshFromSupabase());
+    }
   };
 
   const handleUpdateProfile = (patch: Partial<UserProfile>) => {
@@ -933,6 +1192,7 @@ export function App() {
         })),
       };
     });
+    void syncMemberProfileRemote(patch).then(() => refreshFromSupabase());
   };
 
   const primaryNavItems: {
@@ -1001,6 +1261,7 @@ export function App() {
             onUnbanMember={handleUnbanMember}
             onUpdateCommunitySettings={handleUpdateCommunitySettings}
             onSetCoachAdminFlag={handleToggleCoachAdmin}
+            onHydrateModerationLogs={handleHydrateModerationLogs}
           />
         </Suspense>
 
@@ -1227,7 +1488,11 @@ export function App() {
               canInstallPWA={!!installPrompt}
               onInstallPWA={handleInstallPWA}
               onUpdateProfile={handleUpdateProfile}
-              onResetDemo={() => setState(createSeedState())}
+              onResetDemo={() => {
+                clearMemberIdentity();
+                setState(createSeedState());
+                void refreshFromSupabase();
+              }}
             />
           )}
         </main>
