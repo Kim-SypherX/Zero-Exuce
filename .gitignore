@@ -1,0 +1,20 @@
+# Dependencies & build output
+node_modules/
+dist/
+*.tsbuildinfo
+
+# Vercel & environment secrets
+.vercel
+.env
+.env.local
+.env.*.local
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+*.log
+
+# Raw source WhatsApp photos in project root (already copied/cropped into public/images/)
+WhatsApp Image *.jpeg
+WhatsApp Image *.jpg
+

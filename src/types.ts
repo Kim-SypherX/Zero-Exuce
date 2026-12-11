@@ -1,0 +1,481 @@
+export type MuscleGroup =
+  | 'chest'
+  | 'front_delts'
+  | 'side_delts'
+  | 'rear_delts'
+  | 'biceps'
+  | 'triceps'
+  | 'forearms'
+  | 'abs'
+  | 'lats'
+  | 'upper_back'
+  | 'lower_back'
+  | 'quads'
+  | 'hamstrings'
+  | 'glutes'
+  | 'calves';
+
+export type EquipmentCategory = 'gym' | 'dumbbells' | 'street' | 'home';
+
+export type ExerciseLoadType = 'weighted' | 'bodyweight' | 'bodyweight_plus' | 'timed';
+
+export type MovementPattern = 'push' | 'pull' | 'legs' | 'core';
+
+export interface Exercise {
+  id: string;
+  name: string;
+  primaryMuscle: MuscleGroup;
+  secondaryMuscles: MuscleGroup[];
+  equipment: EquipmentCategory[];
+  loadType: ExerciseLoadType;
+  pattern: MovementPattern;
+  defaultRestSec: number;
+  defaultIncrementKg: number;
+  instructions: string[];
+  coachMistake: string;
+  coachTip: string;
+  bodyweightEquivalentId?: string;
+  dumbbellEquivalentId?: string;
+  rankKey?: 'bench' | 'squat' | 'deadlift' | 'pullup' | 'dip' | 'ohp';
+}
+
+export interface SetLog {
+  id: string;
+  weightKg: number; // for bodyweight_plus this is added load; for bodyweight 0
+  reps: number; // seconds if loadType === 'timed'
+  rpe?: number; // 6..10
+  completed: boolean;
+  isWarmup?: boolean;
+  isPR?: boolean;
+  prTypes?: ('weight' | '1rm' | 'reps' | 'volume')[];
+}
+
+export interface ActiveExerciseLog {
+  id: string;
+  exerciseId: string;
+  originalExerciseId?: string; // if swapped for today only
+  targetSets: number;
+  targetRepsMin: number;
+  targetRepsMax: number;
+  restSec: number;
+  mode?: 'reps' | 'timed';
+  sets: SetLog[];
+}
+
+export type ExcuseType = '20min' | 'tired' | 'no_gym' | 'lazy' | 'crowded';
+
+export interface ActiveWorkout {
+  id: string;
+  name: string;
+  programId?: string;
+  templateId?: string;
+  startedAt: string;
+  excuseMode?: ExcuseType;
+  readinessAtStart?: number;
+  exercises: ActiveExerciseLog[];
+}
+
+export interface CompletedWorkout {
+  id: string;
+  name: string;
+  programId?: string;
+  templateId?: string;
+  startedAt: string;
+  finishedAt: string;
+  durationMin: number;
+  excuseMode?: ExcuseType;
+  totalVolumeKg: number;
+  totalSets: number;
+  prsCount: number;
+  xpEarned: number;
+  microWins: string[];
+  exercises: ActiveExerciseLog[];
+}
+
+export interface RoutineExerciseSpec {
+  exerciseId: string;
+  sets: number;
+  repsMin: number;
+  repsMax: number;
+  restSec: number;
+  mode?: 'reps' | 'timed';
+}
+
+export type BodyFocusKey = 'abs' | 'arm' | 'chest' | 'leg' | 'butt' | 'back_shoulder';
+
+export interface FocusWorkoutCard extends WorkoutTemplate {
+  focusKey: BodyFocusKey;
+  level: 1 | 2 | 3;
+  levelLabel: 'Débutant' | 'Intermédiaire' | 'Avancé';
+  thumbnail: string;
+  kcalEstimate: number;
+}
+
+export interface CoachCredentials {
+  username: string;
+  passwordHash: string;
+}
+
+export interface WorkoutTemplate {
+  id: string;
+  name: string;
+  subtitle: string;
+  focus: string;
+  estimatedMin: number;
+  environment: EquipmentCategory;
+  exercises: RoutineExerciseSpec[];
+  isCustom?: boolean;
+}
+
+export interface ProgramMesocycle {
+  id: string;
+  name: string;
+  tagline: string;
+  environment: EquipmentCategory | 'hybrid';
+  daysPerWeek: number;
+  weeksTotal: number;
+  level: 'Tous niveaux' | 'Débutant+' | 'Intermédiaire' | 'Avancé';
+  coverImage: string;
+  coachNote: string;
+  templates: WorkoutTemplate[];
+}
+
+export interface DailyReadiness {
+  date: string; // YYYY-MM-DD
+  sleep: number; // 1..5
+  energy: number; // 1..5
+  soreness: number; // 1..5 (5 = fresh / no soreness, 1 = wrecked)
+  score: number; // 0..100
+}
+
+export interface BodyMeasurement {
+  id: string;
+  date: string;
+  weightKg: number;
+  armsCm?: number;
+  chestCm?: number;
+  waistCm?: number;
+  thighsCm?: number;
+}
+
+export interface ProgressPhoto {
+  id: string;
+  date: string;
+  label: string;
+  dataUrl: string;
+  weightKg?: number;
+}
+
+export interface NutritionDay {
+  date: string;
+  proteinG: number;
+  proteinGoalG: number;
+  waterL: number;
+  waterGoalL: number;
+  mealsLogged: string[];
+}
+
+export interface RestDayLog {
+  date: string;
+  xpEarned: number;
+  note: string;
+}
+
+export interface CommunityRaid {
+  id: string;
+  title: string;
+  bossName: string;
+  subtitle: string;
+  targetKg: number;
+  baseCommunityKg: number;
+  endsInDays: number;
+  rewardBadge: string;
+  participantsCount: number;
+  topContributors: { name: string; kg: number; rank: string; isUser?: boolean }[];
+}
+
+export type RankLetter = 'E' | 'B' | 'A' | 'S';
+export type RankLevel = 1 | 2 | 3;
+export type RankCode =
+  | 'E' | 'E+' | 'E PRIME'
+  | 'B' | 'B+' | 'B PRIME'
+  | 'A' | 'A+' | 'A PRIME'
+  | 'S' | 'S+' | 'S PRIME';
+
+export interface SquadMember {
+  id: string;
+  name: string;
+  handle: string;
+  avatarUrl?: string;
+  avatarPreset: string;
+  consecutiveDays: number;
+  weeklySessions: number;
+  respects: number;
+  cheeredByUser?: boolean;
+  statusNote: string;
+  isUser?: boolean;
+  isCoach?: boolean;
+  isMuted?: boolean;
+  mutedUntil?: string | null; // ISO timestamp or 'permanent'
+  muteReason?: string;
+  isBanned?: boolean;
+  banReason?: string;
+  bannedAt?: string;
+}
+
+export type CommunityChannel = 'general' | 'wins' | 'technique' | 'coach';
+
+export interface CommunityComment {
+  id: string;
+  authorId: string;
+  authorName: string;
+  authorHandle: string;
+  authorAvatarUrl?: string;
+  authorAvatarPreset: string;
+  authorRankCode: RankCode;
+  isCoach?: boolean;
+  content: string;
+  createdAt: string;
+  likes: number;
+  likedByUser?: boolean;
+}
+
+export interface CommunityPost {
+  id: string;
+  channel: CommunityChannel;
+  authorId: string;
+  authorName: string;
+  authorHandle: string;
+  authorAvatarUrl?: string;
+  authorAvatarPreset: string;
+  authorRankCode: RankCode;
+  isCoach?: boolean;
+  content: string;
+  imageUrl?: string;
+  workoutTag?: string;
+  createdAt: string;
+  isPinned?: boolean;
+  commentsLocked?: boolean;
+  likes: number;
+  likedByUser?: boolean;
+  comments: CommunityComment[];
+}
+
+export type ModerationActionType =
+  | 'mute'
+  | 'unmute'
+  | 'ban'
+  | 'unban'
+  | 'delete_post'
+  | 'delete_comment'
+  | 'pin_post'
+  | 'unpin_post'
+  | 'lock_comments'
+  | 'unlock_comments'
+  | 'settings_update';
+
+export interface ModerationLogEntry {
+  id: string;
+  action: ModerationActionType;
+  targetName: string;
+  reason?: string;
+  detail?: string;
+  createdAt: string;
+  byCoachName: string;
+}
+
+export interface CommunitySettings {
+  coachOnlyMode: boolean;
+  allowCommentsGlobally: boolean;
+  slowModeSec: number; // 0 = off, 30 = 30s between messages
+}
+
+export type ProductCategory = 'nutrition' | 'packs' | 'apparel' | 'accessories';
+
+export interface CoachProduct {
+  id: string;
+  name: string;
+  category: ProductCategory;
+  priceFcfa: number;
+  compareAtFcfa?: number;
+  badge?: string;
+  formatLabel: string;
+  highlights: string[];
+  coachTip: string;
+  imageUrl: string;
+  inStock: boolean;
+  featured?: boolean;
+  rankDiscount?: { minRank: RankLetter; percent: number };
+}
+
+export type CoachChallengeTheme = 'amber' | 'crimson' | 'emerald' | 'sky';
+export type CoachChallengeGoalType = 'sessions' | 'days' | 'reps' | 'minutes';
+
+export interface CoachChallenge {
+  id: string;
+  title: string;
+  subtitle: string;
+  theme: CoachChallengeTheme;
+  durationDays: number;
+  goalType: CoachChallengeGoalType;
+  targetValue: number;
+  unitLabel: string;
+  stepAmount: number;
+  rewardLabel: string;
+  rewardXp: number;
+  coverImage?: string;
+  linkedWorkoutId?: string;
+  createdAt: string;
+  isActive: boolean;
+  participantsCount: number;
+  userJoined: boolean;
+  userProgress: number;
+  userCompleted?: boolean;
+}
+
+export type CoachWorkoutFocusZone =
+  | 'full'
+  | 'abs'
+  | 'chest'
+  | 'arms'
+  | 'legs'
+  | 'glutes'
+  | 'back';
+
+export interface CoachWorkout extends WorkoutTemplate {
+  coverImage: string;
+  level: 1 | 2 | 3;
+  focusZone: CoachWorkoutFocusZone;
+  coachNote?: string;
+  isFeatured?: boolean;
+  isCoachOfficial: true;
+  updatedAt: string;
+}
+
+export interface RankUpBannerEvent {
+  id: string;
+  memberId: string;
+  name: string;
+  handle: string;
+  avatarUrl?: string;
+  avatarPreset: string;
+  fromCode: RankCode;
+  toCode: RankCode;
+  toLetter: RankLetter;
+  toLevel: RankLevel;
+  streakDays: number;
+  promotedAt: string;
+  expiresAt: string;
+  cheers: number;
+  cheeredByUser?: boolean;
+  isUser?: boolean;
+}
+
+export interface FriendQuestParticipant {
+  id: string;
+  name: string;
+  avatarUrl?: string;
+  avatarPreset: string;
+  rankCode: RankCode;
+  contribution: number;
+  isUser?: boolean;
+  nudged?: boolean;
+}
+
+export interface FriendQuest {
+  id: string;
+  title: string;
+  type: 'pushups' | 'sessions' | 'tonnage' | 'minutes';
+  target: number;
+  unit: string;
+  stepAmount: number;
+  deadlineHours: number;
+  rewardXp: number;
+  rewardLabel: string;
+  participants: FriendQuestParticipant[];
+  completed?: boolean;
+}
+
+export interface DailyFlashChallenge {
+  date: string;
+  id: string;
+  title: string;
+  targetLabel: string;
+  bonusXp: number;
+  completed: boolean;
+}
+
+export interface FriendDuel {
+  id: string;
+  opponentName: string;
+  opponentRank: string;
+  opponentRankCode?: RankCode;
+  opponentAvatarUrl?: string;
+  opponentAvatarPreset?: string;
+  stake?: string;
+  metric: 'consistency' | 'progression' | 'volume' | 'streak';
+  metricLabel: string;
+  userScore: number;
+  opponentScore: number;
+  unit: string;
+  daysLeft: number;
+}
+
+export type FitnessGoal = 'muscle' | 'shred' | 'athletic';
+
+export interface UserProfile {
+  name: string;
+  handle: string;
+  avatarUrl?: string;
+  avatarPreset?: string;
+  goal?: FitnessGoal;
+  bodyweightKg: number;
+  weeklyGoal: number; // 3..6
+  environment: 'hybrid' | EquipmentCategory;
+  activeProgramId: string;
+  currentMesocycleWeek: number; // 1..4
+  streakShields: number;
+  bonusStreakDays?: number;
+  highestRankCode?: RankCode;
+  xp: number;
+  joinedAt: string;
+  isMuted?: boolean;
+  mutedUntil?: string | null;
+  muteReason?: string;
+  isBanned?: boolean;
+  banReason?: string;
+  bannedAt?: string;
+}
+
+export interface AppState {
+  profile: UserProfile;
+  pinnedNotes: Record<string, string>; // exerciseId -> persistent technical note
+  workouts: CompletedWorkout[];
+  activeWorkout: ActiveWorkout | null;
+  customTemplates: WorkoutTemplate[];
+  readinessByDate: Record<string, DailyReadiness>;
+  nutritionByDate: Record<string, NutritionDay>;
+  restDays: RestDayLog[];
+  measurements: BodyMeasurement[];
+  progressPhotos: ProgressPhoto[];
+  duels: FriendDuel[];
+  squad: SquadMember[];
+  rankUpFeed: RankUpBannerEvent[];
+  friendQuests: FriendQuest[];
+  dailyFlashByDate: Record<string, DailyFlashChallenge>;
+  communityPosts: CommunityPost[];
+  moderationLog: ModerationLogEntry[];
+  communitySettings: CommunitySettings;
+  isCoachAdminView: boolean;
+  shopProducts: CoachProduct[];
+  shopWhatsappPhone: string;
+  coachChallenges: CoachChallenge[];
+  coachWorkouts: CoachWorkout[];
+  focusWorkouts: FocusWorkoutCard[];
+  coachAuth: CoachCredentials;
+  hasCompletedOnboarding: boolean;
+  hasCreatedAccount: boolean;
+}
+
+export type NavTab = 'home' | 'programs' | 'body' | 'community' | 'profile';
+

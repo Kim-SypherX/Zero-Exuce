@@ -1,0 +1,21 @@
+{
+  "name": "ZERO EXCUSE — Muscu & Street Hybride",
+  "short_name": "ZERO EXCUSE",
+  "description": "Application hybride de musculation, street workout, surcharge progressive, carte musculaire et mode Anti-Excuse.",
+  "start_url": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#09090B",
+  "theme_color": "#09090B",
+  "lang": "fr",
+  "categories": ["fitness", "health", "sports"],
+  "icons": [
+    {
+      "src": "/icons/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
+
