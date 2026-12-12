@@ -33,15 +33,25 @@ import {
 } from './types';
 import { createSeedState } from './data/seedState';
 import {
-  computeConsecutiveDays,
   createActiveWorkoutFromTemplate,
   finalizeWorkout,
+  formatRankDays,
   getDefaultDailyFlash,
+  getEffectiveRankDays,
   getStreakRank,
   normalizeRankCode,
   todayISO,
   uid,
 } from './engine/trainingEngine';
+import {
+  SPEED_BONUS_SESSIONS_PER_WEEK,
+  applyWorkoutRankProgression,
+  createInitialRankDiscipline,
+  evaluateWeeklyDiscipline,
+  evaluateWorkoutIntegrity,
+  getISOWeekKey,
+} from './engine/rankMechanics';
+import { unlockWorkoutAudio } from './utils/workoutCoachAudio';
 import {
   MuteDuration,
   USER_SELF_ID,
@@ -175,14 +185,50 @@ function loadState(): AppState {
             ? parsed.communityPosts
             : seed.communityPosts;
 
+        const needsRankV2Migration = typeof parsed.profile.rankDays !== 'number';
+        const cleanedWorkouts = needsRankV2Migration
+          ? parsed.workouts.filter((w) => !w.id.startsWith('w-seed-'))
+          : parsed.workouts;
+        const cleanedRestDays =
+          needsRankV2Migration && cleanedWorkouts.length === 0
+            ? []
+            : Array.isArray(parsed.restDays)
+            ? parsed.restDays
+            : [];
+        const migratedRankDays = needsRankV2Migration
+          ? cleanedWorkouts.length > 0
+            ? new Set(cleanedWorkouts.map((w) => w.finishedAt.slice(0, 10))).size
+            : 0
+          : parsed.profile.rankDays ?? 0;
+        const migratedXp =
+          needsRankV2Migration && cleanedWorkouts.length === 0 && (parsed.profile.xp ?? 0) >= 2000
+            ? 0
+            : parsed.profile.xp ?? 0;
+        const migratedHighest = needsRankV2Migration
+          ? getStreakRank(migratedRankDays).current.code
+          : normalizeRankCode(parsed.profile.highestRankCode);
+        const mergedRankDiscipline = {
+          ...createInitialRankDiscipline(),
+          ...(parsed.rankDiscipline ?? {}),
+        };
+
         return {
           ...seed,
           ...parsed,
+          workouts: cleanedWorkouts,
+          restDays: cleanedRestDays,
           profile: {
             ...seed.profile,
             ...parsed.profile,
-            highestRankCode: normalizeRankCode(parsed.profile.highestRankCode),
+            rankDays: migratedRankDays,
+            xp: migratedXp,
+            highestRankCode: migratedHighest,
+            joinedAt:
+              needsRankV2Migration && cleanedWorkouts.length === 0
+                ? todayISO()
+                : parsed.profile.joinedAt || todayISO(),
           },
+          rankDiscipline: mergedRankDiscipline,
           squad: Array.isArray(parsed.squad) && parsed.squad.length > 0 ? parsed.squad : seed.squad,
           rankUpFeed: finalFeed,
           duels: (parsed.duels ?? seed.duels).map((d) => ({
@@ -398,16 +444,56 @@ export function App() {
   // Silently register existing pre-Supabase athletes so they get a live member token
   useEffect(() => {
     if (!isSupabaseConfigured || !state.hasCreatedAccount || onCoachPortal) return;
-    if (getStoredMemberIdentity()) return;
-    const days = computeConsecutiveDays(
-      state.workouts,
-      state.restDays,
-      state.profile.bonusStreakDays ?? 0
-    ).consecutiveDays;
-    void registerMemberRemote(state.profile, days).then(() => {
-      void refreshFromSupabase();
-    });
+    const days = Math.floor(
+      getEffectiveRankDays(state.profile, state.workouts, state.restDays)
+    );
+    if (!getStoredMemberIdentity()) {
+      void registerMemberRemote(state.profile, days).then(() => {
+        void refreshFromSupabase();
+      });
+    } else {
+      void syncMemberProfileRemote({ consecutiveDays: days, xp: state.profile.xp });
+    }
   }, [state.hasCreatedAccount, onCoachPortal]);
+
+  // Evaluate weekly discipline (3 consecutive missed sessions in same week -> -1 rank + Redemption Quest)
+  useEffect(() => {
+    if (!state.hasCreatedAccount || onCoachPortal) return;
+    const evalRes = evaluateWeeklyDiscipline({
+      profile: state.profile,
+      workouts: state.workouts,
+      restDays: state.restDays,
+      discipline: state.rankDiscipline ?? createInitialRankDiscipline(),
+    });
+
+    const curDays = getEffectiveRankDays(state.profile, state.workouts, state.restDays);
+    const prevDisc = state.rankDiscipline;
+    const changed =
+      evalRes.demoted ||
+      evalRes.nextRankDays !== curDays ||
+      !prevDisc ||
+      prevDisc.currentWeekKey !== evalRes.rankDiscipline.currentWeekKey ||
+      prevDisc.missedConsecutiveThisWeek !== evalRes.rankDiscipline.missedConsecutiveThisWeek ||
+      prevDisc.lastEvaluatedDate !== evalRes.rankDiscipline.lastEvaluatedDate ||
+      prevDisc.activeRedemptionQuest?.failed !== evalRes.rankDiscipline.activeRedemptionQuest?.failed;
+
+    if (changed) {
+      setState((prev) => ({
+        ...prev,
+        rankDiscipline: evalRes.rankDiscipline,
+        profile: {
+          ...prev.profile,
+          rankDays: evalRes.nextRankDays,
+        },
+      }));
+      if (evalRes.demoted) {
+        void syncMemberProfileRemote({
+          consecutiveDays: Math.floor(evalRes.nextRankDays),
+          statusNote: `Quête de reconquête active : Rang ${evalRes.demotedFrom}`,
+        });
+      }
+    }
+  }, [state.hasCreatedAccount, onCoachPortal, state.workouts.length, state.restDays.length]);
 
   useEffect(() => {
     const onOnline = () => setIsOffline(false);
@@ -452,14 +538,9 @@ export function App() {
     setInstallPrompt(null);
   };
 
-  const { consecutiveDays } = useMemo(
-    () =>
-      computeConsecutiveDays(
-        state.workouts,
-        state.restDays,
-        state.profile.bonusStreakDays ?? 0
-      ),
-    [state.workouts, state.restDays, state.profile.bonusStreakDays]
+  const consecutiveDays = useMemo(
+    () => getEffectiveRankDays(state.profile, state.workouts, state.restDays),
+    [state.profile, state.workouts, state.restDays]
   );
 
   const streakRank = useMemo(() => getStreakRank(consecutiveDays), [consecutiveDays]);
@@ -492,6 +573,8 @@ export function App() {
     template: WorkoutTemplate,
     options?: { excuseMode?: ExcuseType }
   ) => {
+    // Unlock Web Audio + French SpeechSynthesis directly inside user click gesture
+    unlockWorkoutAudio();
     const active = createActiveWorkoutFromTemplate(
       template,
       state.workouts,
@@ -540,28 +623,53 @@ export function App() {
   };
 
   const handleFinishWorkout = (finalWorkout: ActiveWorkout) => {
-    const completed = finalizeWorkout(
+    const integrity = evaluateWorkoutIntegrity(finalWorkout);
+    const baseCompleted = finalizeWorkout(
       finalWorkout,
       state.workouts,
       state.profile.bodyweightKg
     );
+    const completed: CompletedWorkout = {
+      ...baseCompleted,
+      integrity,
+    };
 
-    const prevDays = computeConsecutiveDays(
-      state.workouts,
-      state.restDays,
-      state.profile.bonusStreakDays ?? 0
-    ).consecutiveDays;
-    const prevRank = getStreakRank(prevDays).current;
+    const outcome = applyWorkoutRankProgression({
+      profile: state.profile,
+      previousWorkouts: state.workouts,
+      restDays: state.restDays,
+      discipline: state.rankDiscipline ?? createInitialRankDiscipline(),
+      completedWorkout: completed,
+    });
+
+    // Enrich micro-wins with verified integrity / speed bonus / redemption info
+    const extraWins: string[] = [];
+    if (outcome.earnedSpeedBonus) {
+      extraWins.push('Bonus Vitesse débloqué : -1,5j sur le temps de passage de rang');
+    } else if (integrity.eligibleForSpeedBonus) {
+      extraWins.push(
+        `Séance Éclair vérifiée (${outcome.fastSessionsCountThisWeek}/${SPEED_BONUS_SESSIONS_PER_WEEK} cette semaine -> -1,5j)`
+      );
+    }
+    if (outcome.redemptionCompleted && outcome.restoredRankCode) {
+      extraWins.push(`Quête de Reconquête réussie : Rang ${outcome.restoredRankCode} retrouvé`);
+    } else if (outcome.redemptionProgressed && outcome.nextDiscipline.activeRedemptionQuest) {
+      const rq = outcome.nextDiscipline.activeRedemptionQuest;
+      extraWins.push(
+        `Reconquête ${rq.lostRankCode} : ${rq.completedSessions}/${rq.targetSessions} séances validées`
+      );
+    }
+    if (outcome.rejectedForCheat) {
+      extraWins.push(`Intégrité ${integrity.score}% : séance non comptabilisée pour le rang`);
+    }
+    completed.microWins = [...extraWins, ...completed.microWins].slice(0, 4);
 
     const nextWorkouts = [...state.workouts, completed];
-    const nextDays = computeConsecutiveDays(
-      nextWorkouts,
-      state.restDays,
-      state.profile.bonusStreakDays ?? 0
-    ).consecutiveDays;
+    const nextDays = outcome.nextRankDays;
+    const prevRankCode = outcome.prevRankCode;
     const nextRank = getStreakRank(nextDays).current;
-    const rankedUp = nextRank.index > prevRank.index;
-    const crossedMajorRank = rankedUp && nextRank.letter !== prevRank.letter;
+    const rankedUp = outcome.rankedUp;
+    const crossedMajorRank = outcome.crossedMajorRank;
 
     setState((prev) => {
       const updatedQuests = prev.friendQuests.map((q) => {
@@ -599,7 +707,7 @@ export function App() {
 
       const nextFeed = rankedUp
         ? [
-            buildUserPromotionBanner(prev.profile, prevRank.code, nextRank.code, nextDays),
+            buildUserPromotionBanner(prev.profile, prevRankCode, nextRank.code, Math.floor(nextDays)),
             ...prev.rankUpFeed.filter((e) => !e.isUser),
           ]
         : prev.rankUpFeed;
@@ -608,14 +716,26 @@ export function App() {
         ...prev,
         activeWorkout: null,
         workouts: nextWorkouts,
+        rankDiscipline: outcome.nextDiscipline,
         friendQuests: updatedQuests,
         coachChallenges: updatedCoachChallenges,
         rankUpFeed: nextFeed,
         profile: {
           ...prev.profile,
-          xp: prev.profile.xp + completed.xpEarned + (rankedUp ? 120 : 0) + challengeBonusXp,
+          rankDays: nextDays,
+          xp:
+            prev.profile.xp +
+            (outcome.rejectedForCheat ? 0 : completed.xpEarned) +
+            (rankedUp ? 120 : 0) +
+            (outcome.earnedSpeedBonus ? 100 : 0) +
+            challengeBonusXp,
           streakShields: prev.profile.streakShields + (crossedMajorRank ? 1 : 0),
-          highestRankCode: nextRank.code,
+          highestRankCode:
+            getStreakRank(nextDays).current.index >
+            getStreakRank(getEffectiveRankDays(prev.profile, prev.workouts, prev.restDays)).current
+              .index
+              ? nextRank.code
+              : prev.profile.highestRankCode ?? nextRank.code,
         },
       };
     });
@@ -623,24 +743,26 @@ export function App() {
     setPlayerOpen(false);
     if (rankedUp) {
       setPendingPromotion({
-        fromCode: prevRank.code,
+        fromCode: prevRankCode,
         toCode: nextRank.code,
-        streakDays: nextDays,
+        streakDays: Math.floor(nextDays),
       });
       void publishRankUpRemote({
-        fromCode: prevRank.code,
+        fromCode: prevRankCode,
         toCode: nextRank.code,
         toLetter: nextRank.letter,
         toLevel: nextRank.level,
-        streakDays: nextDays,
+        streakDays: Math.floor(nextDays),
       }).then(() => refreshFromSupabase());
     } else {
       setShareModalWorkout({ workout: completed, justFinished: true });
     }
     void syncMemberProfileRemote({
-      consecutiveDays: nextDays,
-      xp: state.profile.xp + completed.xpEarned + (rankedUp ? 120 : 0),
-      statusNote: `Séance « ${completed.name} » validée`,
+      consecutiveDays: Math.floor(nextDays),
+      xp: state.profile.xp + (outcome.rejectedForCheat ? 0 : completed.xpEarned) + (rankedUp ? 120 : 0),
+      statusNote: outcome.earnedSpeedBonus
+        ? `Bonus vitesse -1,5j débloqué (${completed.name})`
+        : `Séance « ${completed.name} » validée (${integrity.score}% intégrité)`,
     });
     for (const ch of state.coachChallenges) {
       if (!ch.isActive || !ch.userJoined || ch.userCompleted) continue;
@@ -672,19 +794,18 @@ export function App() {
     const t = todayISO();
     if (state.restDays.some((r) => r.date === t)) return;
 
-    const prevDays = computeConsecutiveDays(
-      state.workouts,
-      state.restDays,
-      state.profile.bonusStreakDays ?? 0
-    ).consecutiveDays;
-    const prevRank = getStreakRank(prevDays).current;
+    const weekKey = getISOWeekKey(t);
+    const restDaysThisWeek = state.restDays.filter((r) => getISOWeekKey(r.date) === weekKey).length;
+    const trainedToday = state.workouts.some((w) => w.finishedAt.slice(0, 10) === t);
 
+    const prevDays = getEffectiveRankDays(state.profile, state.workouts, state.restDays);
+    const prevRank = getStreakRank(prevDays).current;
     const nextRestDays = [...state.restDays, { date: t, xpEarned: 25, note: 'Repos validé' }];
-    const nextDays = computeConsecutiveDays(
-      state.workouts,
-      nextRestDays,
-      state.profile.bonusStreakDays ?? 0
-    ).consecutiveDays;
+
+    // Rest days protect against missed-day demotion; max 2 recovery days per week keep rank progression active
+    // without allowing rest-day spamming to reach high ranks without training.
+    const canAdvanceDay = !trainedToday && restDaysThisWeek < 2 && state.workouts.length > 0;
+    const nextDays = canAdvanceDay ? Math.round((prevDays + 1) * 10) / 10 : prevDays;
     const nextRank = getStreakRank(nextDays).current;
     const rankedUp = nextRank.index > prevRank.index;
     const crossedMajorRank = rankedUp && nextRank.letter !== prevRank.letter;
@@ -692,17 +813,24 @@ export function App() {
     setState((prev) => ({
       ...prev,
       restDays: nextRestDays,
+      rankDiscipline: {
+        ...(prev.rankDiscipline ?? createInitialRankDiscipline(t)),
+        missedConsecutiveThisWeek: 0,
+        missedDatesThisWeek: [],
+        lastEvaluatedDate: t,
+      },
       rankUpFeed: rankedUp
         ? [
-            buildUserPromotionBanner(prev.profile, prevRank.code, nextRank.code, nextDays),
+            buildUserPromotionBanner(prev.profile, prevRank.code, nextRank.code, Math.floor(nextDays)),
             ...prev.rankUpFeed.filter((e) => !e.isUser),
           ]
         : prev.rankUpFeed,
       profile: {
         ...prev.profile,
+        rankDays: nextDays,
         xp: prev.profile.xp + 25 + (rankedUp ? 120 : 0),
         streakShields: prev.profile.streakShields + (crossedMajorRank ? 1 : 0),
-        highestRankCode: nextRank.code,
+        highestRankCode: rankedUp ? nextRank.code : prev.profile.highestRankCode,
       },
     }));
 
@@ -710,60 +838,10 @@ export function App() {
       setPendingPromotion({
         fromCode: prevRank.code,
         toCode: nextRank.code,
-        streakDays: nextDays,
+        streakDays: Math.floor(nextDays),
       });
     }
-  };
-
-  // Interactive demo booster in Ranks tab so the user can test E-III -> B-I -> A-I -> S-I & 24h Dashboard Spotlight live!
-  const handleSimulateStreakDay = () => {
-    const prevDays = computeConsecutiveDays(
-      state.workouts,
-      state.restDays,
-      state.profile.bonusStreakDays ?? 0
-    ).consecutiveDays;
-    const prevRank = getStreakRank(prevDays).current;
-    const nextBonus = (state.profile.bonusStreakDays ?? 0) + 1;
-    const nextDays = prevDays + 1;
-    const nextRank = getStreakRank(nextDays).current;
-    const rankedUp = nextRank.index > prevRank.index;
-    const crossedMajorRank = rankedUp && nextRank.letter !== prevRank.letter;
-
-    setState((prev) => ({
-      ...prev,
-      rankUpFeed: rankedUp
-        ? [
-            buildUserPromotionBanner(prev.profile, prevRank.code, nextRank.code, nextDays),
-            ...prev.rankUpFeed.filter((e) => !e.isUser),
-          ]
-        : prev.rankUpFeed,
-      profile: {
-        ...prev.profile,
-        bonusStreakDays: nextBonus,
-        xp: prev.profile.xp + 40 + (rankedUp ? 120 : 0),
-        streakShields: prev.profile.streakShields + (crossedMajorRank ? 1 : 0),
-        highestRankCode: nextRank.code,
-      },
-    }));
-
-    if (rankedUp) {
-      setPendingPromotion({
-        fromCode: prevRank.code,
-        toCode: nextRank.code,
-        streakDays: nextDays,
-      });
-      void publishRankUpRemote({
-        fromCode: prevRank.code,
-        toCode: nextRank.code,
-        toLetter: nextRank.letter,
-        toLevel: nextRank.level,
-        streakDays: nextDays,
-      }).then(() => refreshFromSupabase());
-    }
-    void syncMemberProfileRemote({
-      consecutiveDays: nextDays,
-      xp: state.profile.xp + 40 + (rankedUp ? 120 : 0),
-    });
+    void syncMemberProfileRemote({ consecutiveDays: Math.floor(nextDays) });
   };
 
   const handleCheerRankUp = (eventId: string) => {
@@ -1090,66 +1168,71 @@ export function App() {
   };
 
   const handleCompleteSignup = (patch: Partial<UserProfile>) => {
-    const nextProfile: UserProfile = { ...state.profile, ...patch };
-    setState((prev) => {
-      const mergedProfile: UserProfile = { ...prev.profile, ...patch };
-      return {
-        ...prev,
-        profile: mergedProfile,
-        hasCreatedAccount: true,
-        hasCompletedOnboarding: true,
-        friendQuests: prev.friendQuests.map((q) => ({
-          ...q,
-          participants: q.participants.map((p) =>
-            p.isUser
-              ? {
-                  ...p,
-                  name: mergedProfile.name,
-                  avatarUrl: mergedProfile.avatarUrl,
-                  avatarPreset: mergedProfile.avatarPreset ?? 'alex',
-                }
-              : p
-          ),
-        })),
-        rankUpFeed: prev.rankUpFeed.map((ev) =>
-          ev.isUser
+    const today = todayISO();
+    const freshProfile: UserProfile = {
+      ...state.profile,
+      ...patch,
+      rankDays: 0,
+      bonusStreakDays: 0,
+      highestRankCode: 'E',
+      streakShields: 1,
+      xp: 0,
+      joinedAt: today,
+    };
+    setState((prev) => ({
+      ...prev,
+      workouts: [],
+      restDays: [],
+      measurements: [{ id: 'm-init', date: today, weightKg: freshProfile.bodyweightKg }],
+      rankDiscipline: createInitialRankDiscipline(today),
+      profile: freshProfile,
+      hasCreatedAccount: true,
+      hasCompletedOnboarding: true,
+      friendQuests: prev.friendQuests.map((q) => ({
+        ...q,
+        participants: q.participants.map((p) =>
+          p.isUser
             ? {
-                ...ev,
-                name: mergedProfile.name,
-                handle: mergedProfile.handle,
-                avatarUrl: mergedProfile.avatarUrl,
-                avatarPreset: mergedProfile.avatarPreset ?? 'alex',
+                ...p,
+                name: freshProfile.name,
+                avatarUrl: freshProfile.avatarUrl,
+                avatarPreset: freshProfile.avatarPreset ?? 'alex',
+                rankCode: 'E',
+                contribution: 0,
               }
-            : ev
+            : p
         ),
-        communityPosts: prev.communityPosts.map((p) => ({
-          ...p,
-          ...(p.authorId === USER_SELF_ID
+      })),
+      rankUpFeed: prev.rankUpFeed.filter((ev) => !ev.isUser),
+      communityPosts: prev.communityPosts.map((p) => ({
+        ...p,
+        ...(p.authorId === USER_SELF_ID
+          ? {
+              authorName: freshProfile.name,
+              authorHandle: freshProfile.handle,
+              authorAvatarUrl: freshProfile.avatarUrl,
+              authorAvatarPreset: freshProfile.avatarPreset ?? 'alex',
+              authorRankCode: 'E',
+            }
+          : {}),
+        comments: p.comments.map((c) =>
+          c.authorId === USER_SELF_ID
             ? {
-                authorName: mergedProfile.name,
-                authorHandle: mergedProfile.handle,
-                authorAvatarUrl: mergedProfile.avatarUrl,
-                authorAvatarPreset: mergedProfile.avatarPreset ?? 'alex',
+                ...c,
+                authorName: freshProfile.name,
+                authorHandle: freshProfile.handle,
+                authorAvatarUrl: freshProfile.avatarUrl,
+                authorAvatarPreset: freshProfile.avatarPreset ?? 'alex',
+                authorRankCode: 'E',
               }
-            : {}),
-          comments: p.comments.map((c) =>
-            c.authorId === USER_SELF_ID
-              ? {
-                  ...c,
-                  authorName: mergedProfile.name,
-                  authorHandle: mergedProfile.handle,
-                  authorAvatarUrl: mergedProfile.avatarUrl,
-                  authorAvatarPreset: mergedProfile.avatarPreset ?? 'alex',
-                }
-              : c
-          ),
-        })),
-      };
-    });
+            : c
+        ),
+      })),
+    }));
     setTab('training');
 
     if (isSupabaseConfigured) {
-      void registerMemberRemote(nextProfile, consecutiveDays).then(() => refreshFromSupabase());
+      void registerMemberRemote(freshProfile, 0).then(() => refreshFromSupabase());
     }
   };
 
@@ -1351,7 +1434,7 @@ export function App() {
           className="p-3 rounded-2xl bg-zinc-950 border border-zinc-800 hover:border-amber-500/40 flex items-center justify-between text-xs transition"
         >
           <span className="flex items-center gap-1.5 font-bold text-rose-400">
-            <Flame className="w-4 h-4 fill-rose-500" /> {consecutiveDays}j
+            <Flame className="w-4 h-4 fill-rose-500" /> {formatRankDays(consecutiveDays)}
           </span>
           <span className="flex items-center gap-1.5">
             <RankBadgeSvg code={streakRank.current.code} size="xs" showLevelDots={false} />
@@ -1381,7 +1464,7 @@ export function App() {
               title="Jours d’affilée"
             >
               <Flame className="w-4 h-4 fill-rose-500 text-rose-500" />
-              <span>{consecutiveDays}j</span>
+              <span>{formatRankDays(consecutiveDays)}</span>
             </button>
             <button
               onClick={handleOpenRanks}
@@ -1478,7 +1561,6 @@ export function App() {
               onStartMuscleFocus={(tpl) => handleOpenPreview(tpl, '/images/coach/coach-hero.jpg')}
               onAddMeasurement={handleAddMeasurement}
               onAddProgressPhoto={handleAddProgressPhoto}
-              onSimulateStreakDay={handleSimulateStreakDay}
             />
           )}
 
@@ -1563,6 +1645,8 @@ export function App() {
         workout={shareModalWorkout?.workout ?? null}
         profile={state.profile}
         consecutiveDays={consecutiveDays}
+        fastSessionsThisWeek={state.rankDiscipline?.fastVerifiedDatesThisWeek?.length ?? 0}
+        speedBonusClaimedThisWeek={Boolean(state.rankDiscipline?.speedBonusClaimedThisWeek)}
         isJustFinished={shareModalWorkout?.justFinished}
         onClose={() => setShareModalWorkout(null)}
       />

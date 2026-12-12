@@ -1,4 +1,4 @@
-const CACHE_NAME = 'zero-excuse-v7';
+const CACHE_NAME = 'zero-excuse-v8';
 const APP_SHELL = [
   '/',
   '/index.html',

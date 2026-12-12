@@ -36,9 +36,9 @@ import {
 } from '../data/programs';
 import { EXERCISES, EXERCISE_MAP } from '../data/exercises';
 import {
-  computeConsecutiveDays,
   computeSmartStreak,
   getDefaultDailyFlash,
+  getEffectiveRankDays,
   getRankTierByCode,
   getStreakRank,
   todayISO,
@@ -196,17 +196,18 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
   const today = todayISO();
   const dailyFlash = state.dailyFlashByDate[today] ?? getDefaultDailyFlash(today);
 
-  const { consecutiveDays } = useMemo(
-    () =>
-      computeConsecutiveDays(
-        state.workouts,
-        state.restDays,
-        state.profile.bonusStreakDays ?? 0
-      ),
-    [state.workouts, state.restDays, state.profile.bonusStreakDays]
+  const consecutiveDays = useMemo(
+    () => getEffectiveRankDays(state.profile, state.workouts, state.restDays),
+    [state.profile, state.workouts, state.restDays]
   );
 
   const userRank = useMemo(() => getStreakRank(consecutiveDays), [consecutiveDays]);
+  const activeRedemption =
+    state.rankDiscipline?.activeRedemptionQuest &&
+    !state.rankDiscipline.activeRedemptionQuest.completed &&
+    !state.rankDiscipline.activeRedemptionQuest.failed
+      ? state.rankDiscipline.activeRedemptionQuest
+      : null;
 
   const userWeeklyKg = useMemo(() => {
     const cutoff = Date.now() - 7 * 86400000;
@@ -436,6 +437,45 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
 
       {subTab === 'arena' ? (
         <div className="space-y-6">
+          {/* QUÊTE DE RECONQUÊTE (Affichée dès perte de rang après 3 absences consécutives) */}
+          {activeRedemption && (
+            <section className="rounded-3xl bg-gradient-to-br from-rose-500/20 via-[#191116] to-[#111115] border border-rose-500/50 p-4 space-y-3">
+              <div className="flex items-start justify-between gap-3">
+                <div className="space-y-1">
+                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-rose-500/20 border border-rose-400/40 text-[10px] font-black uppercase tracking-wider text-rose-300">
+                    <ShieldAlert className="w-3 h-3" /> Quête de Reconquête • {activeRedemption.durationDays} jours
+                  </span>
+                  <h2 className="font-display text-2xl font-extrabold uppercase text-white">
+                    {activeRedemption.title}
+                  </h2>
+                  <p className="text-xs text-zinc-300 leading-relaxed">
+                    {activeRedemption.description}
+                  </p>
+                </div>
+                <RankBadgeSvg code={activeRedemption.lostRankCode} size="sm" />
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="flex justify-between text-xs font-bold">
+                  <span className="text-zinc-400">Progression vérifiée</span>
+                  <span className="text-amber-300">
+                    {activeRedemption.completedSessions} / {activeRedemption.targetSessions} séances
+                  </span>
+                </div>
+                <div className="h-2.5 rounded-full bg-zinc-950 overflow-hidden">
+                  <div
+                    className="h-full bg-gradient-to-r from-rose-500 to-amber-400 transition-all"
+                    style={{
+                      width: `${Math.round(
+                        (activeRedemption.completedSessions / Math.max(1, activeRedemption.targetSessions)) * 100
+                      )}%`,
+                    }}
+                  />
+                </div>
+              </div>
+            </section>
+          )}
+
           {/* 0. DÉFIS OFFICIELS LANCÉS PAR COACH ZE (Noël, Fin d'Année, Abdos 1 Mois...) */}
           {state.coachChallenges.filter((c) => c.isActive).length > 0 && (
             <section className="space-y-3">

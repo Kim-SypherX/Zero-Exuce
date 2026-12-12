@@ -10,7 +10,7 @@ import {
   Lock,
 } from 'lucide-react';
 import { AppState, EquipmentCategory, UserProfile } from '../types';
-import { computeConsecutiveDays, getStreakRank } from '../engine/trainingEngine';
+import { getEffectiveRankDays, getStreakRank } from '../engine/trainingEngine';
 import { navigateToCoachPortal } from '../engine/coachAuth';
 import { RankBadgeSvg } from './RankBadgeSvg';
 import { AVATAR_PRESETS, AthleteAvatar } from './AthleteAvatar';
@@ -39,14 +39,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [saved, setSaved] = useState(false);
   const avatarFileRef = useRef<HTMLInputElement | null>(null);
 
-  const { consecutiveDays } = useMemo(
-    () =>
-      computeConsecutiveDays(
-        state.workouts,
-        state.restDays,
-        state.profile.bonusStreakDays ?? 0
-      ),
-    [state.workouts, state.restDays, state.profile.bonusStreakDays]
+  const consecutiveDays = useMemo(
+    () => getEffectiveRankDays(state.profile, state.workouts, state.restDays),
+    [state.profile, state.workouts, state.restDays]
   );
   const streakRank = useMemo(() => getStreakRank(consecutiveDays), [consecutiveDays]);
 

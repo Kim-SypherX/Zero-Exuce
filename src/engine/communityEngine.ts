@@ -9,7 +9,7 @@ import {
   RankCode,
   SquadMember,
 } from '../types';
-import { computeConsecutiveDays, getStreakRank, uid } from './trainingEngine';
+import { getEffectiveRankDays, getStreakRank, uid } from './trainingEngine';
 
 export const COACH_ID = 'sq-coach';
 export const COACH_NAME = 'Coach ZE';
@@ -234,10 +234,10 @@ function getCurrentActorInfo(state: AppState): {
     };
   }
 
-  const { consecutiveDays } = computeConsecutiveDays(
+  const consecutiveDays = getEffectiveRankDays(
+    state.profile,
     state.workouts,
-    state.restDays,
-    state.profile.bonusStreakDays ?? 0
+    state.restDays
   );
   return {
     id: USER_SELF_ID,

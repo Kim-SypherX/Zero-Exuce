@@ -21,7 +21,15 @@ import {
   FocusWorkoutCard,
   HERO_PLANS,
 } from '../data/bodyFocusWorkouts';
-import { computeConsecutiveDays, getStreakRank } from '../engine/trainingEngine';
+import {
+  formatRankDays,
+  getEffectiveRankDays,
+  getStreakRank,
+} from '../engine/trainingEngine';
+import {
+  MISSED_SESSIONS_DEMOTION_THRESHOLD,
+  SPEED_BONUS_SESSIONS_PER_WEEK,
+} from '../engine/rankMechanics';
 import { RankUpMarquee } from './RankUpMarquee';
 import { RankBadgeSvg } from './RankBadgeSvg';
 
@@ -54,17 +62,21 @@ export const TrainingHomeView: React.FC<TrainingHomeViewProps> = ({
   const [activeFocus, setActiveFocus] = useState<BodyFocusKey>('chest');
   const [quickFilter, setQuickFilter] = useState<QuickFilter>('none');
 
-  const { consecutiveDays } = useMemo(
-    () =>
-      computeConsecutiveDays(
-        state.workouts,
-        state.restDays,
-        state.profile.bonusStreakDays ?? 0
-      ),
-    [state.workouts, state.restDays, state.profile.bonusStreakDays]
+  const consecutiveDays = useMemo(
+    () => getEffectiveRankDays(state.profile, state.workouts, state.restDays),
+    [state.profile, state.workouts, state.restDays]
   );
 
   const rankInfo = useMemo(() => getStreakRank(consecutiveDays), [consecutiveDays]);
+  const discipline = state.rankDiscipline;
+  const activeRedemption =
+    discipline?.activeRedemptionQuest &&
+    !discipline.activeRedemptionQuest.completed &&
+    !discipline.activeRedemptionQuest.failed
+      ? discipline.activeRedemptionQuest
+      : null;
+  const missedThisWeek = discipline?.missedConsecutiveThisWeek ?? 0;
+  const fastCountThisWeek = discipline?.fastVerifiedDatesThisWeek?.length ?? 0;
 
   const lastDateByTemplate = useMemo(() => {
     const map: Record<string, string> = {};
@@ -157,7 +169,7 @@ export const TrainingHomeView: React.FC<TrainingHomeViewProps> = ({
               </div>
             </div>
             <span className="text-[11px] font-extrabold text-rose-400 flex items-center gap-1 shrink-0">
-              <Flame className="w-3.5 h-3.5 fill-rose-500" /> {consecutiveDays}j
+              <Flame className="w-3.5 h-3.5 fill-rose-500" /> {formatRankDays(consecutiveDays)}
             </span>
           </div>
 
@@ -173,10 +185,33 @@ export const TrainingHomeView: React.FC<TrainingHomeViewProps> = ({
             </div>
             <span className="text-[10px] font-bold text-zinc-400 shrink-0">
               {rankInfo.next
-                ? `${rankInfo.daysToNext}j -> ${rankInfo.next.code}`
+                ? `${formatRankDays(rankInfo.daysToNext)} -> ${rankInfo.next.code}`
                 : 'Aura Maximale S PRIME'}
             </span>
           </div>
+
+          {(missedThisWeek > 0 || fastCountThisWeek > 0 || discipline?.speedBonusClaimedThisWeek) && (
+            <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+              {missedThisWeek > 0 && (
+                <span
+                  className={`px-1.5 py-0.5 rounded-md text-[9.5px] font-extrabold border ${
+                    missedThisWeek >= 2
+                      ? 'bg-rose-500/15 border-rose-500/40 text-rose-300'
+                      : 'bg-amber-500/10 border-amber-500/30 text-amber-300'
+                  }`}
+                >
+                  Absences sem. {missedThisWeek}/{MISSED_SESSIONS_DEMOTION_THRESHOLD}
+                </span>
+              )}
+              {(fastCountThisWeek > 0 || discipline?.speedBonusClaimedThisWeek) && (
+                <span className="px-1.5 py-0.5 rounded-md bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-[9.5px] font-extrabold">
+                  {discipline?.speedBonusClaimedThisWeek
+                    ? 'Bonus -1,5j acquis cette semaine'
+                    : `Éclair ${fastCountThisWeek}/${SPEED_BONUS_SESSIONS_PER_WEEK} -> -1,5j`}
+                </span>
+              )}
+            </div>
+          )}
         </div>
         <div className="flex items-center gap-1 text-zinc-500 shrink-0">
           {state.profile.streakShields > 0 && (
@@ -187,6 +222,42 @@ export const TrainingHomeView: React.FC<TrainingHomeViewProps> = ({
           <ChevronRight className="w-4 h-4" />
         </div>
       </button>
+
+      {/* ACTIVE REDEMPTION QUEST BANNER (When athlete lost a rank after 3 consecutive missed sessions) */}
+      {activeRedemption && (
+        <div className="rounded-2xl bg-gradient-to-br from-rose-500/20 via-[#181115] to-[#111115] border border-rose-500/50 p-4 space-y-2.5">
+          <div className="flex items-start justify-between gap-2">
+            <div className="space-y-0.5">
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-rose-500/20 border border-rose-400/40 text-[9.5px] font-black uppercase tracking-wider text-rose-300">
+                <ShieldAlert className="w-3 h-3" /> Quête de Reconquête ({activeRedemption.durationDays}j)
+              </span>
+              <h3 className="font-display text-xl font-extrabold uppercase text-white">
+                Récupère ton Rang {activeRedemption.lostRankCode}
+              </h3>
+              <p className="text-[11px] text-zinc-300 leading-snug">
+                {activeRedemption.description}
+              </p>
+            </div>
+            <RankBadgeSvg code={activeRedemption.lostRankCode} size="sm" />
+          </div>
+
+          <div className="flex items-center gap-2">
+            <div className="flex-1 h-2 rounded-full bg-zinc-950 overflow-hidden">
+              <div
+                className="h-full bg-gradient-to-r from-rose-500 to-amber-400 transition-all"
+                style={{
+                  width: `${Math.round(
+                    (activeRedemption.completedSessions / Math.max(1, activeRedemption.targetSessions)) * 100
+                  )}%`,
+                }}
+              />
+            </div>
+            <span className="text-[11px] font-extrabold text-amber-300 shrink-0">
+              {activeRedemption.completedSessions}/{activeRedemption.targetSessions} séances
+            </span>
+          </div>
+        </div>
+      )}
 
       {/* Resume Active Workout Banner if minimized */}
       {state.activeWorkout && (

@@ -16,7 +16,7 @@ import {
 } from 'lucide-react';
 import { AppState, CoachProduct, ProductCategory, RankLetter } from '../types';
 import { buildWhatsappOrderUrl, formatFcfa } from '../engine/coachAdminEngine';
-import { computeConsecutiveDays, getStreakRank } from '../engine/trainingEngine';
+import { getEffectiveRankDays, getStreakRank } from '../engine/trainingEngine';
 import { COACH_AVATAR_URL, COACH_NAME } from '../engine/communityEngine';
 import { AthleteAvatar } from './AthleteAvatar';
 import { playSetCompleteCue, vibrate } from '../utils/audio';
@@ -49,14 +49,9 @@ export const ShopView: React.FC<ShopViewProps> = ({ state }) => {
     setTimeout(() => setToast(null), 2400);
   };
 
-  const { consecutiveDays } = useMemo(
-    () =>
-      computeConsecutiveDays(
-        state.workouts,
-        state.restDays,
-        state.profile.bonusStreakDays ?? 0
-      ),
-    [state.workouts, state.restDays, state.profile.bonusStreakDays]
+  const consecutiveDays = useMemo(
+    () => getEffectiveRankDays(state.profile, state.workouts, state.restDays),
+    [state.profile, state.workouts, state.restDays]
   );
   const userRank = useMemo(() => getStreakRank(consecutiveDays), [consecutiveDays]);
 

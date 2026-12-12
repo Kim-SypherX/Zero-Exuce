@@ -1,13 +1,25 @@
 import React, { useEffect, useState } from 'react';
-import { Download, Share2, X, Trophy, Check } from 'lucide-react';
+import {
+  Download,
+  Share2,
+  X,
+  Trophy,
+  Check,
+  ShieldCheck,
+  ShieldAlert,
+  Zap,
+} from 'lucide-react';
 import { CompletedWorkout, UserProfile } from '../types';
 import { formatTonnageFun } from '../engine/trainingEngine';
+import { SPEED_BONUS_SESSIONS_PER_WEEK } from '../engine/rankMechanics';
 import { generateShareCardDataUrl } from '../utils/shareCard';
 
 interface ShareCardModalProps {
   workout: CompletedWorkout | null;
   profile: UserProfile;
   consecutiveDays?: number;
+  fastSessionsThisWeek?: number;
+  speedBonusClaimedThisWeek?: boolean;
   isJustFinished?: boolean;
   onClose: () => void;
 }
@@ -16,6 +28,8 @@ export const ShareCardModal: React.FC<ShareCardModalProps> = ({
   workout,
   profile,
   consecutiveDays,
+  fastSessionsThisWeek = 0,
+  speedBonusClaimedThisWeek = false,
   isJustFinished = false,
   onClose,
 }) => {
@@ -91,6 +105,53 @@ export const ShareCardModal: React.FC<ShareCardModalProps> = ({
         </div>
 
         <div className="p-5 space-y-4">
+          {/* Anti-Cheat Integrity & Speed Bonus Summary */}
+          {workout.integrity && (
+            <div
+              className={`rounded-2xl p-3.5 border space-y-2 ${
+                workout.integrity.status === 'verified_fast'
+                  ? 'bg-emerald-500/10 border-emerald-500/40'
+                  : workout.integrity.status === 'verified'
+                  ? 'bg-zinc-950 border-zinc-800'
+                  : 'bg-rose-500/10 border-rose-500/40'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-extrabold uppercase tracking-wider flex items-center gap-1.5 text-white">
+                  {workout.integrity.score >= 85 ? (
+                    <ShieldCheck className="w-4 h-4 text-emerald-400" />
+                  ) : (
+                    <ShieldAlert className="w-4 h-4 text-rose-400" />
+                  )}
+                  Intégrité Chrono : {workout.integrity.score}%
+                </span>
+                <span className="text-[11px] font-bold text-amber-400">
+                  {workout.integrity.actualMin}m / {workout.integrity.plannedMin}m
+                </span>
+              </div>
+              <p className="text-xs font-semibold text-zinc-200">
+                {workout.integrity.verdictLabel}
+              </p>
+              {workout.integrity.reasons[0] && (
+                <p className="text-[11px] text-zinc-400 leading-snug">
+                  {workout.integrity.reasons[0]}
+                </p>
+              )}
+              {isJustFinished && (
+                <div className="pt-1.5 border-t border-zinc-800/80 flex items-center justify-between text-[11px]">
+                  <span className="text-zinc-400 flex items-center gap-1 font-semibold">
+                    <Zap className="w-3.5 h-3.5 text-amber-400" /> Bonus vitesse (-1,5j)
+                  </span>
+                  <span className="font-extrabold text-emerald-400">
+                    {speedBonusClaimedThisWeek
+                      ? 'Débloqué cette semaine !'
+                      : `${fastSessionsThisWeek}/${SPEED_BONUS_SESSIONS_PER_WEEK} séances éclair`}
+                  </span>
+                </div>
+              )}
+            </div>
+          )}
+
           {workout.microWins.length > 0 && (
             <div className="space-y-1.5">
               {workout.microWins.map((win, idx) => (

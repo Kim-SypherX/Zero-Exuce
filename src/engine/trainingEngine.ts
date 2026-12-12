@@ -333,11 +333,21 @@ export function createActiveWorkoutFromTemplate(
     };
   });
 
+  const estimatedMin =
+    excuseMode === '20min'
+      ? Math.min(20, Math.max(12, Math.round(template.estimatedMin * 0.6)))
+      : excuseMode === 'lazy'
+      ? 6
+      : excuseMode === 'tired'
+      ? Math.max(10, Math.round(template.estimatedMin * 0.75))
+      : Math.max(5, template.estimatedMin || 15);
+
   return {
     id: uid('wk'),
     name: workoutName,
     programId: options?.programId,
     templateId: template.id,
+    estimatedMin,
     startedAt: new Date().toISOString(),
     excuseMode,
     readinessAtStart: readiness,
@@ -393,10 +403,12 @@ export function finalizeWorkout(
   bodyweightKg: number
 ): CompletedWorkout {
   const finishedAt = new Date().toISOString();
-  const durationMin = Math.max(
-    5,
-    Math.round((new Date(finishedAt).getTime() - new Date(active.startedAt).getTime()) / 60000)
+  const wallSec = Math.max(
+    1,
+    Math.round((new Date(finishedAt).getTime() - new Date(active.startedAt).getTime()) / 1000)
   );
+  const actualSec = active.telemetry ? Math.max(1, Math.round(active.telemetry.monotonicSec)) : wallSec;
+  const durationMin = Math.max(1, Math.round((actualSec / 60) * 10) / 10);
 
   let totalVolumeKg = 0;
   let totalSets = 0;
@@ -458,6 +470,7 @@ export function finalizeWorkout(
     name: active.name,
     programId: active.programId,
     templateId: active.templateId,
+    estimatedMin: active.estimatedMin,
     startedAt: active.startedAt,
     finishedAt,
     durationMin,
@@ -466,7 +479,7 @@ export function finalizeWorkout(
     totalSets,
     prsCount,
     xpEarned,
-    microWins: microWins.slice(0, 3),
+    microWins: microWins.slice(0, 4),
     exercises: updatedExercises,
   };
 }
@@ -598,10 +611,11 @@ export interface StreakRankTier {
   code: RankCode;
   letter: RankLetter;
   level: RankLevel; // 1 = base, 2 = +, 3 = PRIME (must clear PRIME to unlock next rank!)
-  tierTag: string; // e.g. 'Éveil', 'En Feu', 'PRIME'
+  tierTag: string; // e.g. 'E', 'E+', 'PRIME'
   stageLabel: string; // e.g. 'Étincelle', 'Foudre', 'Alpha', 'Monarque Absolu'
   title: string; // Main rank aura title: Éveil, Chasseur, Prédateur, Monarque
   minDays: number;
+  durationLabel: string; // Human-friendly milestone label (e.g. 'Départ', '4j', '1 mois', '1m 2sem')
   color: string;
   glowColor: string;
   bgClass: string;
@@ -617,11 +631,12 @@ export interface RankGroupMeta {
   glowColor: string;
   perk: string;
   minDays: number;
+  durationLabel: string;
   levels: StreakRankTier[];
 }
 
 export const STREAK_RANK_LADDER: StreakRankTier[] = [
-  // RANG E — Éveil (Acier / Graphite)
+  // RANG E — Éveil (Acier / Graphite): 0j -> 4j -> 10j
   {
     index: 0,
     code: 'E',
@@ -631,11 +646,12 @@ export const STREAK_RANK_LADDER: StreakRankTier[] = [
     stageLabel: 'Étincelle',
     title: 'Éveil',
     minDays: 0,
+    durationLabel: 'Départ',
     color: '#A1A1AA',
     glowColor: 'rgba(161,161,170,0.35)',
     bgClass: 'bg-zinc-900',
     borderClass: 'border-zinc-600/60',
-    perk: 'Accès Club & Missions Flash',
+    perk: 'Point de départ • Accès Club & Missions',
   },
   {
     index: 1,
@@ -645,7 +661,8 @@ export const STREAK_RANK_LADDER: StreakRankTier[] = [
     tierTag: 'E+',
     stageLabel: 'En Feu',
     title: 'Éveil',
-    minDays: 2,
+    minDays: 4,
+    durationLabel: '4j',
     color: '#D4D4D8',
     glowColor: 'rgba(212,212,216,0.38)',
     bgClass: 'bg-zinc-800/70',
@@ -660,7 +677,8 @@ export const STREAK_RANK_LADDER: StreakRankTier[] = [
     tierTag: 'PRIME',
     stageLabel: 'Éveil Prime',
     title: 'Éveil',
-    minDays: 4,
+    minDays: 10,
+    durationLabel: '10j',
     color: '#F4F4F5',
     glowColor: 'rgba(244,244,245,0.45)',
     bgClass: 'bg-zinc-800',
@@ -668,7 +686,7 @@ export const STREAK_RANK_LADDER: StreakRankTier[] = [
     perk: 'Portail vers Rang B • Chasseur',
   },
 
-  // RANG B — Chasseur (Cobalt / Bleu Électrique)
+  // RANG B — Chasseur (Cobalt / Bleu Électrique): 18j -> 25j -> 28j
   {
     index: 3,
     code: 'B',
@@ -677,7 +695,8 @@ export const STREAK_RANK_LADDER: StreakRankTier[] = [
     tierTag: 'B',
     stageLabel: 'Traqueur',
     title: 'Chasseur',
-    minDays: 7,
+    minDays: 18,
+    durationLabel: '18j',
     color: '#38BDF8',
     glowColor: 'rgba(56,189,248,0.45)',
     bgClass: 'bg-sky-500/15',
@@ -692,7 +711,8 @@ export const STREAK_RANK_LADDER: StreakRankTier[] = [
     tierTag: 'B+',
     stageLabel: 'Foudre',
     title: 'Chasseur',
-    minDays: 11,
+    minDays: 25,
+    durationLabel: '25j',
     color: '#38BDF8',
     glowColor: 'rgba(56,189,248,0.52)',
     bgClass: 'bg-sky-500/20',
@@ -707,15 +727,16 @@ export const STREAK_RANK_LADDER: StreakRankTier[] = [
     tierTag: 'PRIME',
     stageLabel: 'Chasseur Prime',
     title: 'Chasseur',
-    minDays: 16,
+    minDays: 28,
+    durationLabel: '28j',
     color: '#7DD3FC',
     glowColor: 'rgba(125,211,252,0.58)',
     bgClass: 'bg-sky-500/25',
     borderClass: 'border-sky-300/80',
-    perk: 'Portail vers Rang A • Prédateur',
+    perk: 'Dernière marche avant le palier 1 mois (A)',
   },
 
-  // RANG A — Prédateur (Cramoisi / Rubis)
+  // RANG A — Prédateur (Cramoisi / Rubis): 1 mois (30j) -> 1m 2sem (44j) -> 2 mois (60j)
   {
     index: 6,
     code: 'A',
@@ -724,12 +745,13 @@ export const STREAK_RANK_LADDER: StreakRankTier[] = [
     tierTag: 'A',
     stageLabel: 'Alpha',
     title: 'Prédateur',
-    minDays: 22,
+    minDays: 30,
+    durationLabel: '1 mois',
     color: '#FB7185',
     glowColor: 'rgba(251,113,133,0.5)',
     bgClass: 'bg-rose-500/15',
     borderClass: 'border-rose-500/60',
-    perk: 'Aura Cramoisie + 1 Bouclier de Série',
+    perk: 'Aura Cramoisie + 1 Bouclier • Cap 1 mois',
   },
   {
     index: 7,
@@ -739,7 +761,8 @@ export const STREAK_RANK_LADDER: StreakRankTier[] = [
     tierTag: 'A+',
     stageLabel: 'Apex',
     title: 'Prédateur',
-    minDays: 30,
+    minDays: 44,
+    durationLabel: '1m 2sem',
     color: '#F43F5E',
     glowColor: 'rgba(244,63,94,0.58)',
     bgClass: 'bg-rose-500/20',
@@ -754,15 +777,16 @@ export const STREAK_RANK_LADDER: StreakRankTier[] = [
     tierTag: 'PRIME',
     stageLabel: 'Prédateur Prime',
     title: 'Prédateur',
-    minDays: 40,
+    minDays: 60,
+    durationLabel: '2 mois',
     color: '#FDA4AF',
     glowColor: 'rgba(253,164,175,0.65)',
     bgClass: 'bg-rose-500/25',
     borderClass: 'border-rose-300/85',
-    perk: 'Portail vers Rang S • Monarque',
+    perk: 'Portail vers Rang S • Cap 2 mois',
   },
 
-  // RANG S — Monarque (Or Solaire Royal)
+  // RANG S — Monarque (Or Solaire Royal): 2m 15j (75j) -> 3 mois (90j) -> 3m 20j (110j)
   {
     index: 9,
     code: 'S',
@@ -771,7 +795,8 @@ export const STREAK_RANK_LADDER: StreakRankTier[] = [
     tierTag: 'S',
     stageLabel: 'Souverain',
     title: 'Monarque',
-    minDays: 52,
+    minDays: 75,
+    durationLabel: '2m 15j',
     color: '#FBBF24',
     glowColor: 'rgba(251,191,36,0.58)',
     bgClass: 'bg-amber-500/20',
@@ -786,7 +811,8 @@ export const STREAK_RANK_LADDER: StreakRankTier[] = [
     tierTag: 'S+',
     stageLabel: 'Immortel',
     title: 'Monarque',
-    minDays: 68,
+    minDays: 90,
+    durationLabel: '3 mois',
     color: '#F59E0B',
     glowColor: 'rgba(245,158,11,0.68)',
     bgClass: 'bg-amber-500/25',
@@ -801,7 +827,8 @@ export const STREAK_RANK_LADDER: StreakRankTier[] = [
     tierTag: 'PRIME',
     stageLabel: 'Monarque Absolu',
     title: 'Monarque',
-    minDays: 90,
+    minDays: 110,
+    durationLabel: '3m 20j',
     color: '#FDE68A',
     glowColor: 'rgba(253,230,138,0.8)',
     bgClass: 'bg-amber-400/25',
@@ -819,7 +846,7 @@ export const RANK_GROUPS: RankGroupMeta[] = (['E', 'B', 'A', 'S'] as RankLetter[
       : letter === 'B'
       ? 'Rythme verrouillé'
       : letter === 'A'
-      ? 'Mentalité inarrêtable'
+      ? 'Mentalité inarrêtable (1 mois+)'
       : 'Aura maximale ZERO EXCUSE';
   return {
     letter,
@@ -829,9 +856,16 @@ export const RANK_GROUPS: RankGroupMeta[] = (['E', 'B', 'A', 'S'] as RankLetter[
     glowColor: first.glowColor,
     perk: first.perk,
     minDays: first.minDays,
+    durationLabel: first.durationLabel,
     levels,
   };
 });
+
+export function formatRankDays(days: number): string {
+  const rounded = Math.max(0, Math.round(days * 10) / 10);
+  if (Number.isInteger(rounded)) return `${rounded}j`;
+  return `${rounded.toFixed(1).replace('.', ',')}j`;
+}
 
 const LEGACY_RANK_MAP: Record<string, RankCode> = {
   'E-I': 'E',
@@ -867,14 +901,14 @@ export function getStreakRank(consecutiveDays: number): {
   progressPct: number;
   isPromotionGate: boolean; // true when at level III (next step changes main rank letter!)
 } {
-  const days = Math.max(0, Math.floor(consecutiveDays));
+  const days = Math.max(0, Math.round(consecutiveDays * 10) / 10);
   let idx = 0;
   for (let i = 0; i < STREAK_RANK_LADDER.length; i++) {
     if (days >= STREAK_RANK_LADDER[i].minDays) idx = i;
   }
   const current = STREAK_RANK_LADDER[idx];
   const next = STREAK_RANK_LADDER[idx + 1] ?? null;
-  const daysToNext = next ? Math.max(0, next.minDays - days) : 0;
+  const daysToNext = next ? Math.max(0, Math.round((next.minDays - days) * 10) / 10) : 0;
   const progressPct = next
     ? Math.min(
         100,
@@ -883,6 +917,17 @@ export function getStreakRank(consecutiveDays: number): {
     : 100;
   const isPromotionGate = current.level === 3 && next !== null;
   return { current, next, daysToNext, progressPct, isPromotionGate };
+}
+
+export function getEffectiveRankDays(
+  profile: UserProfile,
+  workouts: CompletedWorkout[],
+  restDays: RestDayLog[]
+): number {
+  if (typeof profile.rankDays === 'number' && Number.isFinite(profile.rankDays)) {
+    return Math.max(0, Math.round(profile.rankDays * 10) / 10);
+  }
+  return computeConsecutiveDays(workouts, restDays, profile.bonusStreakDays ?? 0).consecutiveDays;
 }
 
 export function isHigherRank(a: RankCode, b: RankCode): boolean {

@@ -64,15 +64,96 @@ export interface ActiveExerciseLog {
 
 export type ExcuseType = '20min' | 'tired' | 'no_gym' | 'lazy' | 'crowded';
 
+export interface WorkoutStepTelemetry {
+  stepIndex: number;
+  exerciseId: string;
+  isTimed: boolean;
+  targetRepsOrSec: number;
+  elapsedSec: number;
+  minExpectedSec: number;
+  skipped: boolean;
+  rushed: boolean;
+  backgroundSec: number;
+}
+
+export type IntegrityStatus =
+  | 'verified_fast'
+  | 'verified'
+  | 'too_fast_suspect'
+  | 'incomplete'
+  | 'clock_tamper';
+
+export interface WorkoutIntegrityReport {
+  plannedMin: number;
+  actualSec: number;
+  actualMin: number;
+  monotonicSec: number;
+  clockDriftSec: number;
+  totalBackgroundSec: number;
+  completedSteps: number;
+  totalSteps: number;
+  skippedSteps: number;
+  rushedSteps: number;
+  earlyTapBlocks: number;
+  score: number; // 0..100
+  status: IntegrityStatus;
+  verdictLabel: string;
+  reasons: string[];
+  eligibleForSpeedBonus: boolean;
+}
+
+export interface RedemptionQuest {
+  id: string;
+  lostRankCode: RankCode;
+  lostRankMinDays: number;
+  droppedToCode: RankCode;
+  title: string;
+  description: string;
+  targetSessions: number; // 2 or 3 verified sessions
+  completedSessions: number;
+  completedDates: string[];
+  durationDays: number; // 2 or 3 days window
+  createdAt: string;
+  expiresAt: string;
+  completed: boolean;
+  failed?: boolean;
+}
+
+export interface RankDisciplineState {
+  currentWeekKey: string; // YYYY-Www (Monday-based ISO week)
+  missedConsecutiveThisWeek: number; // 0..3+
+  missedDatesThisWeek: string[];
+  lastEvaluatedDate: string; // YYYY-MM-DD
+  demotedThisWeek: boolean;
+  speedBonusDaysTotal: number; // cumulative +1.5j boosts
+  fastVerifiedDatesThisWeek: string[]; // distinct YYYY-MM-DD (max 1/day, need 4/week)
+  speedBonusClaimedThisWeek: boolean;
+  activeRedemptionQuest: RedemptionQuest | null;
+  lastDemotionBanner?: {
+    fromCode: RankCode;
+    toCode: RankCode;
+    missedCount: number;
+    at: string;
+  } | null;
+}
+
 export interface ActiveWorkout {
   id: string;
   name: string;
   programId?: string;
   templateId?: string;
+  estimatedMin?: number;
   startedAt: string;
   excuseMode?: ExcuseType;
   readinessAtStart?: number;
   exercises: ActiveExerciseLog[];
+  telemetry?: {
+    monotonicSec: number;
+    clockDriftSec: number;
+    totalBackgroundSec: number;
+    earlyTapBlocks: number;
+    steps: WorkoutStepTelemetry[];
+  };
 }
 
 export interface CompletedWorkout {
@@ -80,6 +161,7 @@ export interface CompletedWorkout {
   name: string;
   programId?: string;
   templateId?: string;
+  estimatedMin?: number;
   startedAt: string;
   finishedAt: string;
   durationMin: number;
@@ -90,6 +172,7 @@ export interface CompletedWorkout {
   xpEarned: number;
   microWins: string[];
   exercises: ActiveExerciseLog[];
+  integrity?: WorkoutIntegrityReport;
 }
 
 export interface RoutineExerciseSpec {
@@ -435,6 +518,7 @@ export interface UserProfile {
   activeProgramId: string;
   currentMesocycleWeek: number; // 1..4
   streakShields: number;
+  rankDays?: number; // Persistent Aura rank progression days (supports 0.5 increments, starts at 0 -> E)
   bonusStreakDays?: number;
   highestRankCode?: RankCode;
   xp: number;
@@ -473,6 +557,7 @@ export interface AppState {
   coachWorkouts: CoachWorkout[];
   focusWorkouts: FocusWorkoutCard[];
   coachAuth: CoachCredentials;
+  rankDiscipline: RankDisciplineState;
   hasCompletedOnboarding: boolean;
   hasCreatedAccount: boolean;
 }

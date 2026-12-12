@@ -768,31 +768,45 @@ export async function coachUnbanMemberRemote(memberId: string): Promise<void> {
 // ============================================================================
 // MEMBER / ATHLETE SERVER-SIDE RPCs
 // ============================================================================
+let inflightRegistration: Promise<MemberIdentity | null> | null = null;
+
 export async function registerMemberRemote(
   profile: UserProfile,
   consecutiveDays: number
 ): Promise<MemberIdentity | null> {
   if (!supabase) return null;
-  const avatarUrl = await uploadMediaIfDataUrl('avatars', profile.avatarUrl);
-  const { data, error } = await supabase.rpc('register_member', {
-    p_name: profile.name,
-    p_handle: profile.handle,
-    p_avatar_url: avatarUrl ?? null,
-    p_avatar_preset: profile.avatarPreset ?? 'alex',
-    p_goal: profile.goal ?? 'athletic',
-    p_bodyweight_kg: profile.bodyweightKg,
-    p_weekly_goal: profile.weeklyGoal,
-    p_environment: profile.environment,
-    p_consecutive_days: consecutiveDays,
-    p_xp: profile.xp,
-  });
-  if (error || !data?.member_id || !data?.member_token) return null;
-  const identity: MemberIdentity = {
-    memberId: data.member_id,
-    memberToken: data.member_token,
-  };
-  saveMemberIdentity(identity);
-  return identity;
+  const existing = getStoredMemberIdentity();
+  if (existing) return existing;
+  if (inflightRegistration) return inflightRegistration;
+
+  inflightRegistration = (async () => {
+    try {
+      const avatarUrl = await uploadMediaIfDataUrl('avatars', profile.avatarUrl);
+      const { data, error } = await supabase.rpc('register_member', {
+        p_name: profile.name,
+        p_handle: profile.handle,
+        p_avatar_url: avatarUrl ?? null,
+        p_avatar_preset: profile.avatarPreset ?? 'alex',
+        p_goal: profile.goal ?? 'athletic',
+        p_bodyweight_kg: profile.bodyweightKg,
+        p_weekly_goal: profile.weeklyGoal,
+        p_environment: profile.environment,
+        p_consecutive_days: Math.max(0, Math.floor(consecutiveDays)),
+        p_xp: profile.xp,
+      });
+      if (error || !data?.member_id || !data?.member_token) return null;
+      const identity: MemberIdentity = {
+        memberId: data.member_id,
+        memberToken: data.member_token,
+      };
+      saveMemberIdentity(identity);
+      return identity;
+    } finally {
+      inflightRegistration = null;
+    }
+  })();
+
+  return inflightRegistration;
 }
 
 export async function syncMemberProfileRemote(
@@ -925,3 +939,4 @@ export async function joinOrProgressChallengeRemote(
     p_delta: delta,
   });
 }
+

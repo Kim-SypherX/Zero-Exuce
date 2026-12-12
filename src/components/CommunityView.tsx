@@ -47,7 +47,7 @@ import {
   getMemberRestriction,
   isMemberCurrentlyMuted,
 } from '../engine/communityEngine';
-import { computeConsecutiveDays, getStreakRank } from '../engine/trainingEngine';
+import { getEffectiveRankDays, getStreakRank } from '../engine/trainingEngine';
 import { AthleteAvatar } from './AthleteAvatar';
 import { RankBadgeSvg } from './RankBadgeSvg';
 import { playSetCompleteCue, vibrate } from '../utils/audio';
@@ -223,14 +223,9 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
     setTimeout(() => setToast(null), 2400);
   };
 
-  const { consecutiveDays } = useMemo(
-    () =>
-      computeConsecutiveDays(
-        state.workouts,
-        state.restDays,
-        state.profile.bonusStreakDays ?? 0
-      ),
-    [state.workouts, state.restDays, state.profile.bonusStreakDays]
+  const consecutiveDays = useMemo(
+    () => getEffectiveRankDays(state.profile, state.workouts, state.restDays),
+    [state.profile, state.workouts, state.restDays]
   );
   const userRank = useMemo(() => getStreakRank(consecutiveDays), [consecutiveDays]);
 

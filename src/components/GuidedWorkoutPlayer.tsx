@@ -1,8 +1,9 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Volume2,
   VolumeX,
+  Music,
   HelpCircle,
   Check,
   SkipBack,
@@ -14,17 +15,38 @@ import {
   X,
   Trophy,
   StickyNote,
+  ShieldCheck,
+  ShieldAlert,
+  Clock,
 } from 'lucide-react';
-import { ActiveWorkout, CompletedWorkout, UserProfile } from '../types';
+import {
+  ActiveWorkout,
+  CompletedWorkout,
+  UserProfile,
+  WorkoutStepTelemetry,
+} from '../types';
 import { EXERCISE_MAP, MUSCLE_LABELS } from '../data/exercises';
 import { detectSetPR, getExerciseHistory } from '../engine/trainingEngine';
+import { getMinHumanDurationSec } from '../engine/rankMechanics';
 import { ExerciseFigureSvg } from './ExerciseFigureSvg';
 import {
   playPRCue,
-  playRestFinishedCue,
   playSetCompleteCue,
   vibrate,
 } from '../utils/audio';
+import {
+  GymMusicStyle,
+  announceCountdownTick,
+  announceExerciseGo,
+  announceHalfway,
+  announceRestAndNext,
+  announceWorkoutComplete,
+  cleanExerciseNameForSpeech,
+  gymBeat,
+  speakCoach,
+  stopCoachVoice,
+  unlockWorkoutAudio,
+} from '../utils/workoutCoachAudio';
 
 interface GuidedWorkoutPlayerProps {
   activeWorkout: ActiveWorkout;
@@ -40,6 +62,14 @@ interface GuidedWorkoutPlayerProps {
 
 type PlayerPhase = 'ready' | 'exercise' | 'rest';
 
+const READY_START_SEC = 5;
+
+const MUSIC_LABELS: Record<GymMusicStyle, string> = {
+  hybrid: 'Club',
+  trap: 'Trap',
+  off: 'Off',
+};
+
 export const GuidedWorkoutPlayer: React.FC<GuidedWorkoutPlayerProps> = ({
   activeWorkout,
   previousWorkouts,
@@ -51,7 +81,7 @@ export const GuidedWorkoutPlayer: React.FC<GuidedWorkoutPlayerProps> = ({
   onMinimize,
   onDiscardWorkout,
 }) => {
-  // Flatten sets into a smooth guided step sequence while keeping full ActiveWorkout sync
+  // Flatten sets into a guided step sequence synced with ActiveWorkout
   const steps = useMemo(() => {
     const arr: { exIdx: number; setIdx: number; totalSetsInEx: number }[] = [];
     activeWorkout.exercises.forEach((aex, exIdx) => {
@@ -64,98 +94,305 @@ export const GuidedWorkoutPlayer: React.FC<GuidedWorkoutPlayerProps> = ({
 
   const [stepIndex, setStepIndex] = useState(0);
   const [phase, setPhase] = useState<PlayerPhase>('ready');
-  const [readySec, setReadySec] = useState(10);
+  const [readySec, setReadySec] = useState(READY_START_SEC);
   const [timerSec, setTimerSec] = useState(30);
+  const [timerTotalSec, setTimerTotalSec] = useState(30);
   const [timerPaused, setTimerPaused] = useState(false);
   const [restSec, setRestSec] = useState(25);
-  const [soundOn, setSoundOn] = useState(true);
+  const [voiceOn, setVoiceOn] = useState(true);
+  const [musicStyle, setMusicStyle] = useState<GymMusicStyle>('hybrid');
   const [showAdjuster, setShowAdjuster] = useState(false);
   const [showInfo, setShowInfo] = useState(false);
   const [prToast, setPrToast] = useState<string | null>(null);
+  const [tempoAlert, setTempoAlert] = useState<string | null>(null);
+  const [stepElapsedSec, setStepElapsedSec] = useState(0);
+  const [workoutElapsedSec, setWorkoutElapsedSec] = useState(0);
+
+  // Refs for anti-cheat monotonic clock, background tracking & step telemetry
+  const workoutStartPerfRef = useRef<number>(
+    typeof performance !== 'undefined' ? performance.now() : Date.now()
+  );
+  const workoutStartWallRef = useRef<number>(Date.now());
+  const stepStartPerfRef = useRef<number>(
+    typeof performance !== 'undefined' ? performance.now() : Date.now()
+  );
+  const totalBackgroundSecRef = useRef<number>(0);
+  const stepBackgroundSecRef = useRef<number>(0);
+  const hiddenSincePerfRef = useRef<number | null>(null);
+  const earlyTapBlocksRef = useRef<number>(0);
+  const stepTelemetryRef = useRef<WorkoutStepTelemetry[]>([]);
+  const halfwaySpokenRef = useRef<boolean>(false);
+  const voiceOnRef = useRef<boolean>(voiceOn);
+  const phaseRef = useRef<PlayerPhase>(phase);
+  const activeWorkoutRef = useRef<ActiveWorkout>(activeWorkout);
+
+  useEffect(() => {
+    voiceOnRef.current = voiceOn;
+  }, [voiceOn]);
+
+  useEffect(() => {
+    phaseRef.current = phase;
+  }, [phase]);
+
+  useEffect(() => {
+    activeWorkoutRef.current = activeWorkout;
+  }, [activeWorkout]);
 
   const currentStep = steps[stepIndex] ?? steps[0];
   const currentAex = activeWorkout.exercises[currentStep?.exIdx ?? 0];
   const currentEx = currentAex ? EXERCISE_MAP[currentAex.exerciseId] : undefined;
   const currentSet = currentAex?.sets[currentStep?.setIdx ?? 0];
 
-  const nextStep = steps[stepIndex + 1];
-  const nextAex = nextStep ? activeWorkout.exercises[nextStep.exIdx] : undefined;
-  const nextEx = nextAex ? EXERCISE_MAP[nextAex.exerciseId] : undefined;
-
   const isTimed = currentAex?.mode
     ? currentAex.mode === 'timed'
     : currentEx?.loadType === 'timed';
   const formatClock = (sec: number) =>
     `${String(Math.floor(sec / 60)).padStart(2, '0')}:${String(sec % 60).padStart(2, '0')}`;
-  const isWeighted = currentEx?.loadType === 'weighted' || currentEx?.loadType === 'bodyweight_plus';
+  const isWeighted =
+    currentEx?.loadType === 'weighted' || currentEx?.loadType === 'bodyweight_plus';
   const inc = currentEx?.defaultIncrementKg || 1.25;
 
-  // Ready-to-go countdown (10s)
+  const minHumanSec = useMemo(() => {
+    if (!currentEx || !currentSet) return 6;
+    return getMinHumanDurationSec(currentEx.id, currentSet.reps, Boolean(isTimed));
+  }, [currentEx, currentSet, isTimed]);
+
+  // Hard anti-spam block floor (55% of biomechanical human minimum for rep exercises)
+  const hardBlockSec = isTimed ? 0 : Math.max(4, Math.round(minHumanSec * 0.55));
+  const tempoLocked = phase === 'exercise' && !isTimed && stepElapsedSec < hardBlockSec;
+
+  // Start gym music + initial voice prep on mount; stop cleanly on unmount
+  useEffect(() => {
+    unlockWorkoutAudio();
+    gymBeat.start(musicStyle, 'ready');
+
+    const firstAex = activeWorkout.exercises[0];
+    const firstEx = firstAex ? EXERCISE_MAP[firstAex.exerciseId] : undefined;
+    if (voiceOnRef.current && firstEx) {
+      const cleanName = cleanExerciseNameForSpeech(firstEx.name);
+      speakCoach(`En place ! Premier exercice : ${cleanName}.`, { priority: true, rate: 1.05 });
+    }
+
+    return () => {
+      gymBeat.stop();
+      stopCoachVoice();
+    };
+  }, []);
+
+  // Sync gym beat style & phase energy live
+  useEffect(() => {
+    if (musicStyle === 'off') {
+      gymBeat.stop();
+      return;
+    }
+    const energy =
+      phase === 'exercise' && !timerPaused
+        ? 'active'
+        : phase === 'rest' || timerPaused
+        ? 'rest'
+        : 'ready';
+    gymBeat.start(musicStyle, energy);
+    gymBeat.setEnergy(energy);
+  }, [musicStyle, phase, timerPaused]);
+
+  // Track elapsed workout clock (monotonic)
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      const nowPerf = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      setWorkoutElapsedSec(Math.max(0, Math.floor((nowPerf - workoutStartPerfRef.current) / 1000)));
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  // Track active step elapsed seconds (monotonic) for biomechanical anti-cheat
+  useEffect(() => {
+    if (phase !== 'exercise' || timerPaused) return;
+    const id = window.setInterval(() => {
+      const nowPerf = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      setStepElapsedSec(Math.max(0, Math.floor((nowPerf - stepStartPerfRef.current) / 1000)));
+    }, 500);
+    return () => window.clearInterval(id);
+  }, [phase, timerPaused, stepIndex]);
+
+  // Visibility tracking for anti-cheat (detects hiding tab during active exercise)
+  useEffect(() => {
+    const onVisibilityChange = () => {
+      const nowPerf = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      if (document.hidden) {
+        hiddenSincePerfRef.current = nowPerf;
+      } else if (hiddenSincePerfRef.current !== null) {
+        const hiddenSec = Math.max(0, (nowPerf - hiddenSincePerfRef.current) / 1000);
+        hiddenSincePerfRef.current = null;
+        if (phaseRef.current === 'exercise') {
+          totalBackgroundSecRef.current += hiddenSec;
+          stepBackgroundSecRef.current += hiddenSec;
+        }
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => document.removeEventListener('visibilitychange', onVisibilityChange);
+  }, []);
+
+  const recordStepTelemetry = (idx: number, skipped: boolean) => {
+    const st = steps[idx];
+    if (!st) return;
+    const aex = activeWorkoutRef.current.exercises[st.exIdx];
+    const ex = aex ? EXERCISE_MAP[aex.exerciseId] : undefined;
+    const setObj = aex?.sets[st.setIdx];
+    if (!aex || !ex || !setObj) return;
+
+    const stepTimed = aex.mode ? aex.mode === 'timed' : ex.loadType === 'timed';
+    const minExp = getMinHumanDurationSec(ex.id, setObj.reps, Boolean(stepTimed));
+    const nowPerf = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const elapsedSec = Math.max(0, Math.round((nowPerf - stepStartPerfRef.current) / 1000));
+    const rushed = !skipped && elapsedSec < minExp;
+
+    // Replace if re-recorded for same stepIndex
+    const existingIdx = stepTelemetryRef.current.findIndex((t) => t.stepIndex === idx);
+    const entry: WorkoutStepTelemetry = {
+      stepIndex: idx,
+      exerciseId: ex.id,
+      isTimed: Boolean(stepTimed),
+      targetRepsOrSec: setObj.reps,
+      elapsedSec,
+      minExpectedSec: minExp,
+      skipped,
+      rushed,
+      backgroundSec: Math.round(stepBackgroundSecRef.current),
+    };
+    if (existingIdx >= 0) {
+      stepTelemetryRef.current[existingIdx] = entry;
+    } else {
+      stepTelemetryRef.current.push(entry);
+    }
+  };
+
+  const finishWithTelemetry = (finalWorkout: ActiveWorkout) => {
+    const nowPerf = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const monotonicSec = Math.max(1, (nowPerf - workoutStartPerfRef.current) / 1000);
+    const wallSec = Math.max(1, (Date.now() - workoutStartWallRef.current) / 1000);
+    const clockDriftSec = Math.abs(wallSec - monotonicSec);
+
+    const enriched: ActiveWorkout = {
+      ...finalWorkout,
+      telemetry: {
+        monotonicSec: Math.round(monotonicSec),
+        clockDriftSec: Math.round(clockDriftSec),
+        totalBackgroundSec: Math.round(totalBackgroundSecRef.current),
+        earlyTapBlocks: earlyTapBlocksRef.current,
+        steps: [...stepTelemetryRef.current],
+      },
+    };
+    announceWorkoutComplete(voiceOnRef.current);
+    onFinishWorkout(enriched);
+  };
+
+  const enterExercisePhase = (idx: number, announceGo = true) => {
+    const st = steps[idx];
+    const aex = st ? activeWorkoutRef.current.exercises[st.exIdx] : undefined;
+    const ex = aex ? EXERCISE_MAP[aex.exerciseId] : undefined;
+    const setObj = aex?.sets[st.setIdx];
+
+    setPhase('exercise');
+    setTimerPaused(false);
+    setShowAdjuster(false);
+    setTempoAlert(null);
+    setStepElapsedSec(0);
+    stepStartPerfRef.current = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    stepBackgroundSecRef.current = 0;
+    halfwaySpokenRef.current = false;
+
+    const stepTimed = aex?.mode ? aex.mode === 'timed' : ex?.loadType === 'timed';
+    const targetVal = Math.max(stepTimed ? 10 : 1, setObj?.reps ?? (stepTimed ? 30 : 12));
+    if (stepTimed) {
+      setTimerSec(targetVal);
+      setTimerTotalSec(targetVal);
+    }
+
+    if (announceGo && ex && st) {
+      announceExerciseGo({
+        exerciseName: ex.name,
+        targetRepsOrSec: targetVal,
+        isTimed: Boolean(stepTimed),
+        setIdx: st.setIdx,
+        totalSets: st.totalSetsInEx,
+        voiceOn: voiceOnRef.current,
+      });
+    }
+  };
+
+  // Ready-to-go countdown (5s with 3, 2, 1, Gooo!)
   useEffect(() => {
     if (phase !== 'ready') return;
     const id = window.setInterval(() => {
       setReadySec((prev) => {
-        if (prev <= 1) {
-          if (soundOn) playSetCompleteCue();
-          enterExercisePhase(stepIndex);
-          return 10;
+        const next = prev - 1;
+        if (next === 3 || next === 2 || next === 1) {
+          announceCountdownTick(next, voiceOnRef.current);
         }
-        return prev - 1;
+        if (next <= 0) {
+          enterExercisePhase(stepIndex, true);
+          return READY_START_SEC;
+        }
+        return next;
       });
     }, 1000);
     return () => window.clearInterval(id);
-  }, [phase, stepIndex, soundOn]);
+  }, [phase, stepIndex]);
 
-  // Timed exercise countdown
+  // Timed exercise countdown (with halfway + 3, 2, 1 cues!)
   useEffect(() => {
     if (phase !== 'exercise' || !isTimed || timerPaused) return;
     const id = window.setInterval(() => {
       setTimerSec((prev) => {
-        if (prev <= 1) {
-          handleCompleteCurrentStep();
+        const next = prev - 1;
+        if (
+          !halfwaySpokenRef.current &&
+          timerTotalSec >= 20 &&
+          next === Math.floor(timerTotalSec / 2)
+        ) {
+          halfwaySpokenRef.current = true;
+          announceHalfway(voiceOnRef.current);
+        }
+        if (next === 3 || next === 2 || next === 1) {
+          announceCountdownTick(next, voiceOnRef.current);
+        }
+        if (next <= 0) {
+          handleCompleteCurrentStep(true);
           return 0;
         }
-        return prev - 1;
+        return next;
       });
     }, 1000);
     return () => window.clearInterval(id);
-  }, [phase, isTimed, timerPaused, stepIndex]);
+  }, [phase, isTimed, timerPaused, stepIndex, timerTotalSec]);
 
-  // Rest countdown
+  // Rest countdown (with 3, 2, 1 -> Gooo! detonation into next exercise)
   useEffect(() => {
     if (phase !== 'rest') return;
     const id = window.setInterval(() => {
       setRestSec((prev) => {
-        if (prev <= 1) {
-          if (soundOn) playRestFinishedCue();
-          enterExercisePhase(stepIndex);
+        const next = prev - 1;
+        if (next === 3 || next === 2 || next === 1) {
+          announceCountdownTick(next, voiceOnRef.current);
+        }
+        if (next <= 0) {
+          enterExercisePhase(stepIndex, true);
           return 25;
         }
-        return prev - 1;
+        return next;
       });
     }, 1000);
     return () => window.clearInterval(id);
-  }, [phase, stepIndex, soundOn]);
-
-  const enterExercisePhase = (idx: number) => {
-    const st = steps[idx];
-    const aex = st ? activeWorkout.exercises[st.exIdx] : undefined;
-    const ex = aex ? EXERCISE_MAP[aex.exerciseId] : undefined;
-    const setObj = aex?.sets[st.setIdx];
-    setPhase('exercise');
-    setTimerPaused(false);
-    setShowAdjuster(false);
-    const stepTimed = aex?.mode ? aex.mode === 'timed' : ex?.loadType === 'timed';
-    if (stepTimed) {
-      setTimerSec(Math.max(10, setObj?.reps ?? 30));
-    }
-  };
+  }, [phase, stepIndex]);
 
   const patchCurrentSet = (
     patch: Partial<{ weightKg: number; reps: number; completed: boolean }>
   ): ActiveWorkout => {
     if (!currentAex || !currentSet) return activeWorkout;
-    const hist = currentEx ? getExerciseHistory(currentEx.id, previousWorkouts, profile.bodyweightKg) : null;
+    const hist = currentEx
+      ? getExerciseHistory(currentEx.id, previousWorkouts, profile.bodyweightKg)
+      : null;
 
     const updated = activeWorkout.exercises.map((aex, eIdx) => {
       if (eIdx !== currentStep.exIdx) return aex;
@@ -169,10 +406,10 @@ export const GuidedWorkoutPlayer: React.FC<GuidedWorkoutPlayerProps> = ({
             next.isPR = prs.length > 0;
             next.prTypes = prs;
             if (prs.length > 0) {
-              if (soundOn) playPRCue();
+              if (voiceOnRef.current) playPRCue();
               setPrToast(`Nouveau PR : ${currentEx.name}`);
               setTimeout(() => setPrToast(null), 2600);
-            } else if (soundOn) {
+            } else if (voiceOnRef.current) {
               playSetCompleteCue();
             }
           }
@@ -181,24 +418,61 @@ export const GuidedWorkoutPlayer: React.FC<GuidedWorkoutPlayerProps> = ({
       };
     });
     const nextWorkout = { ...activeWorkout, exercises: updated };
+    activeWorkoutRef.current = nextWorkout;
     onUpdateWorkout(nextWorkout);
     return nextWorkout;
   };
 
-  const handleCompleteCurrentStep = () => {
+  const handleCompleteCurrentStep = (fromTimerEnd = false) => {
+    // Anti-cheat biomechanical tempo check on rep-based sets
+    if (!fromTimerEnd && !isTimed) {
+      const nowPerf = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      const realElapsed = Math.floor((nowPerf - stepStartPerfRef.current) / 1000);
+      if (realElapsed < hardBlockSec) {
+        earlyTapBlocksRef.current += 1;
+        vibrate([45, 35, 45]);
+        const remaining = Math.max(1, hardBlockSec - realElapsed);
+        setTempoAlert(
+          `Contrôle Anti-Triche : exécution trop rapide (encore ${remaining}s min pour valider)`
+        );
+        return;
+      }
+    }
+
+    setTempoAlert(null);
     vibrate(25);
+    recordStepTelemetry(stepIndex, false);
     const updatedWorkout = patchCurrentSet({ completed: true });
 
     if (stepIndex >= steps.length - 1) {
-      onFinishWorkout(updatedWorkout);
+      finishWithTelemetry(updatedWorkout);
       return;
     }
 
     const nextIdx = stepIndex + 1;
     setStepIndex(nextIdx);
-    const defaultRest = Math.min(90, Math.max(20, currentAex?.restSec ?? 30));
+    const defaultRest = Math.min(90, Math.max(15, currentAex?.restSec ?? 30));
     setRestSec(defaultRest);
     setPhase('rest');
+
+    // Speak "Pause ! Suivant : [next exercise], [reps/sec]"
+    const upcomingStep = steps[nextIdx];
+    const upcomingAex = upcomingStep
+      ? updatedWorkout.exercises[upcomingStep.exIdx]
+      : undefined;
+    const upcomingEx = upcomingAex ? EXERCISE_MAP[upcomingAex.exerciseId] : undefined;
+    const upcomingSet = upcomingAex?.sets[upcomingStep.setIdx];
+    if (upcomingEx && upcomingAex && upcomingSet) {
+      const upcomingTimed = upcomingAex.mode
+        ? upcomingAex.mode === 'timed'
+        : upcomingEx.loadType === 'timed';
+      announceRestAndNext({
+        nextName: upcomingEx.name,
+        nextRepsOrSec: upcomingSet.reps,
+        nextIsTimed: Boolean(upcomingTimed),
+        voiceOn: voiceOnRef.current,
+      });
+    }
   };
 
   const handlePrevStep = () => {
@@ -206,29 +480,58 @@ export const GuidedWorkoutPlayer: React.FC<GuidedWorkoutPlayerProps> = ({
     vibrate(12);
     const prevIdx = stepIndex - 1;
     setStepIndex(prevIdx);
-    enterExercisePhase(prevIdx);
+    enterExercisePhase(prevIdx, false);
   };
 
   const handleSkipStep = () => {
     vibrate(12);
+    // Mark current step explicitly as SKIPPED in anti-cheat telemetry!
+    recordStepTelemetry(stepIndex, true);
     if (stepIndex >= steps.length - 1) {
-      onFinishWorkout(activeWorkout);
+      finishWithTelemetry(activeWorkoutRef.current);
       return;
     }
     const nextIdx = stepIndex + 1;
     setStepIndex(nextIdx);
-    enterExercisePhase(nextIdx);
+    enterExercisePhase(nextIdx, true);
+  };
+
+  const cycleMusicStyle = () => {
+    unlockWorkoutAudio();
+    setMusicStyle((prev) => (prev === 'hybrid' ? 'trap' : prev === 'trap' ? 'off' : 'hybrid'));
+  };
+
+  const toggleVoice = () => {
+    unlockWorkoutAudio();
+    setVoiceOn((prev) => {
+      if (prev) stopCoachVoice();
+      return !prev;
+    });
   };
 
   if (!currentEx || !currentSet) return null;
 
-  const progressPct = Math.round(((stepIndex + (phase === 'rest' ? 0 : 0.4)) / Math.max(1, steps.length)) * 100);
+  const progressPct = Math.round(
+    ((stepIndex + (phase === 'rest' ? 0 : 0.4)) / Math.max(1, steps.length)) * 100
+  );
   const pinnedNote = pinnedNotes[currentEx.id] ?? '';
 
   // Circular ring helper for READY TO GO
   const ringR = 54;
   const ringC = 2 * Math.PI * ringR;
-  const ringOffset = ringC - (readySec / 10) * ringC;
+  const ringOffset = ringC - (readySec / READY_START_SEC) * ringC;
+
+  // During rest phase, stepIndex has already advanced to the UPCOMING exercise!
+  const upcomingRestEx = currentEx;
+  const upcomingRestAex = currentAex;
+  const upcomingRestSet = currentSet;
+  const upcomingRestTimed = upcomingRestAex?.mode
+    ? upcomingRestAex.mode === 'timed'
+    : upcomingRestEx.loadType === 'timed';
+
+  const plannedMin = activeWorkout.estimatedMin ?? 15;
+  const tempoUnlockPct =
+    hardBlockSec > 0 ? Math.min(100, Math.round((stepElapsedSec / hardBlockSec) * 100)) : 100;
 
   return (
     <div className="fixed inset-0 z-50 bg-[#09090B] flex flex-col overflow-hidden select-none">
@@ -239,39 +542,77 @@ export const GuidedWorkoutPlayer: React.FC<GuidedWorkoutPlayerProps> = ({
         </div>
       )}
 
-      {/* TOP HALF — CLEAN STUDIO ANIMATION CANVAS (Matches Screenshots #1, #2, #6 in our dark palette!) */}
+      {/* TOP HALF — CLEAN STUDIO ANIMATION CANVAS */}
       <div
-        className="relative flex-1 min-h-[44%] bg-[#121217] flex flex-col justify-between p-4"
+        className="relative flex-1 min-h-[43%] bg-[#121217] flex flex-col justify-between p-4"
         style={{
-          backgroundImage:
-            'radial-gradient(rgba(255,255,255,0.04) 1px, transparent 1px)',
+          backgroundImage: 'radial-gradient(rgba(255,255,255,0.04) 1px, transparent 1px)',
           backgroundSize: '20px 20px',
         }}
       >
         {/* Top Overlay Controls */}
-        <div className="max-w-xl w-full mx-auto flex items-center justify-between">
+        <div className="max-w-xl w-full mx-auto flex items-center justify-between gap-2">
           <button
-            onClick={onMinimize}
-            className="w-10 h-10 rounded-full bg-zinc-900/90 border border-zinc-800 flex items-center justify-center text-zinc-300 hover:text-white"
+            onClick={() => {
+              gymBeat.stop();
+              stopCoachVoice();
+              onMinimize();
+            }}
+            className="w-10 h-10 rounded-full bg-zinc-900/90 border border-zinc-800 flex items-center justify-center text-zinc-300 hover:text-white shrink-0"
             aria-label="Réduire la séance"
           >
             <ArrowLeft className="w-5 h-5" />
           </button>
 
-          <div className="text-center">
-            <span className="text-[11px] font-extrabold uppercase tracking-widest text-zinc-400">
-              {stepIndex + 1} / {steps.length}
+          {/* Center Step + Live Chrono + Anti-Cheat Integrity Indicator */}
+          <div className="flex items-center gap-2 px-3 py-1.5 rounded-full bg-zinc-900/90 border border-zinc-800">
+            <span className="text-[11px] font-extrabold uppercase tracking-wider text-zinc-300">
+              {stepIndex + 1}/{steps.length}
             </span>
+            <span className="w-px h-3 bg-zinc-700" />
+            <span className="text-[11px] font-bold text-amber-400 flex items-center gap-1">
+              <Clock className="w-3 h-3" /> {formatClock(workoutElapsedSec)}
+            </span>
+            <span className="text-[10px] font-semibold text-zinc-500 hidden sm:inline">
+              / {plannedMin}m
+            </span>
+            <ShieldCheck
+              className={`w-3.5 h-3.5 ${
+                earlyTapBlocksRef.current > 0 ? 'text-amber-400' : 'text-emerald-400'
+              }`}
+            />
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5 shrink-0">
+            {/* Gym Beat Music Toggle (Club / Trap / Off) */}
             <button
-              onClick={() => setSoundOn((s) => !s)}
-              className="w-10 h-10 rounded-full bg-zinc-900/90 border border-zinc-800 flex items-center justify-center text-zinc-300"
-              aria-label="Son"
+              onClick={cycleMusicStyle}
+              className={`h-10 px-2.5 rounded-full border flex items-center gap-1.5 text-[10px] font-extrabold uppercase tracking-wider transition ${
+                musicStyle !== 'off'
+                  ? 'bg-amber-500/15 border-amber-500/45 text-amber-300'
+                  : 'bg-zinc-900/90 border-zinc-800 text-zinc-500'
+              }`}
+              title="Musique de salle (Club / Trap / Off)"
+              aria-label="Musique de salle"
             >
-              {soundOn ? <Volume2 className="w-4 h-4 text-amber-400" /> : <VolumeX className="w-4 h-4" />}
+              <Music className="w-3.5 h-3.5" />
+              <span>{MUSIC_LABELS[musicStyle]}</span>
             </button>
+
+            {/* Voice Coach Toggle */}
+            <button
+              onClick={toggleVoice}
+              className={`w-10 h-10 rounded-full border flex items-center justify-center transition ${
+                voiceOn
+                  ? 'bg-zinc-900/90 border-amber-500/40 text-amber-400'
+                  : 'bg-zinc-900/90 border-zinc-800 text-zinc-500'
+              }`}
+              title="Voix Coach & Détonateur"
+              aria-label="Voix Coach"
+            >
+              {voiceOn ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
+            </button>
+
             <button
               onClick={() => setShowInfo(true)}
               className="w-10 h-10 rounded-full bg-zinc-900/90 border border-zinc-800 flex items-center justify-center text-zinc-300"
@@ -285,7 +626,7 @@ export const GuidedWorkoutPlayer: React.FC<GuidedWorkoutPlayerProps> = ({
         {/* Center Animated Exercise Figure */}
         <div className="flex-1 flex items-center justify-center px-4">
           <ExerciseFigureSvg
-            exerciseId={phase === 'rest' && nextEx ? nextEx.id : currentEx.id}
+            exerciseId={currentEx.id}
             animated={phase === 'exercise' ? !timerPaused : true}
             size="lg"
           />
@@ -301,10 +642,10 @@ export const GuidedWorkoutPlayer: React.FC<GuidedWorkoutPlayerProps> = ({
       </div>
 
       {/* BOTTOM HALF — CONTROL DECK */}
-      <div className="flex-1 bg-[#09090B] px-6 py-6 pb-safe flex flex-col justify-between max-w-xl w-full mx-auto">
+      <div className="flex-1 bg-[#09090B] px-6 py-5 pb-safe flex flex-col justify-between max-w-xl w-full mx-auto">
         {phase === 'ready' && (
           <>
-            <div className="text-center space-y-2 pt-2">
+            <div className="text-center space-y-2 pt-1">
               <h1 className="font-display text-4xl font-extrabold uppercase tracking-wide text-amber-400">
                 Prêt à partir !
               </h1>
@@ -315,9 +656,13 @@ export const GuidedWorkoutPlayer: React.FC<GuidedWorkoutPlayerProps> = ({
                 <span>{currentEx.name}</span>
                 <HelpCircle className="w-4 h-4 text-zinc-500" />
               </button>
+              <p className="text-xs font-bold text-zinc-400">
+                {isTimed ? `${currentSet.reps} secondes` : `${currentSet.reps} répétitions`} •{' '}
+                {voiceOn ? 'Voix Coach active' : 'Voix coupée'}
+              </p>
             </div>
 
-            {/* Circular Countdown Ring + Skip Chevron (Matches Screenshot #6!) */}
+            {/* Circular Countdown Ring + Skip Chevron */}
             <div className="flex items-center justify-center gap-6 my-auto">
               <div className="w-10" />
               <div className="relative w-32 h-32 flex items-center justify-center">
@@ -328,7 +673,7 @@ export const GuidedWorkoutPlayer: React.FC<GuidedWorkoutPlayerProps> = ({
                     cy="64"
                     r={ringR}
                     fill="none"
-                    stroke="#F59E0B"
+                    stroke={readySec <= 3 ? '#F43F5E' : '#F59E0B'}
                     strokeWidth="8"
                     strokeLinecap="round"
                     strokeDasharray={ringC}
@@ -342,8 +687,9 @@ export const GuidedWorkoutPlayer: React.FC<GuidedWorkoutPlayerProps> = ({
               </div>
               <button
                 onClick={() => {
+                  unlockWorkoutAudio();
                   vibrate(15);
-                  enterExercisePhase(stepIndex);
+                  enterExercisePhase(stepIndex, true);
                 }}
                 className="w-11 h-11 rounded-full bg-zinc-900 border border-zinc-800 flex items-center justify-center text-zinc-200 hover:text-amber-400"
                 aria-label="Commencer maintenant"
@@ -354,7 +700,11 @@ export const GuidedWorkoutPlayer: React.FC<GuidedWorkoutPlayerProps> = ({
 
             <div className="text-center">
               <button
-                onClick={onDiscardWorkout}
+                onClick={() => {
+                  gymBeat.stop();
+                  stopCoachVoice();
+                  onDiscardWorkout();
+                }}
                 className="text-xs text-zinc-600 hover:text-rose-400"
               >
                 Quitter la séance
@@ -384,12 +734,10 @@ export const GuidedWorkoutPlayer: React.FC<GuidedWorkoutPlayerProps> = ({
               )}
             </div>
 
-            {/* Huge Centered Target Counter (×16 or 00:30) + Optional Charge/Reps Pill (Matches Screenshots #1 & #2!) */}
+            {/* Huge Centered Target Counter (×16 or 00:30) */}
             <div className="text-center space-y-3 my-auto">
               <div className="font-display text-6xl sm:text-7xl font-extrabold tracking-tight text-white leading-none">
-                {isTimed
-                  ? formatClock(timerSec)
-                  : `×${currentSet.reps}`}
+                {isTimed ? formatClock(timerSec) : `×${currentSet.reps}`}
               </div>
 
               <button
@@ -406,7 +754,14 @@ export const GuidedWorkoutPlayer: React.FC<GuidedWorkoutPlayerProps> = ({
                 <ArrowLeftRight className="w-3.5 h-3.5 text-amber-400" />
               </button>
 
-              {/* Inline Compact Weight/Reps Adjuster when tapped */}
+              {tempoAlert && (
+                <div className="mx-auto max-w-sm px-3 py-2 rounded-xl bg-rose-500/15 border border-rose-500/40 text-[11px] font-bold text-rose-200 flex items-center justify-center gap-1.5 animate-pop-in">
+                  <ShieldAlert className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+                  <span>{tempoAlert}</span>
+                </div>
+              )}
+
+              {/* Inline Compact Weight/Reps Adjuster */}
               {showAdjuster && (
                 <div className="flex items-center justify-center gap-4 pt-1 animate-pop-in">
                   {isWeighted && (
@@ -414,7 +769,10 @@ export const GuidedWorkoutPlayer: React.FC<GuidedWorkoutPlayerProps> = ({
                       <button
                         onClick={() =>
                           patchCurrentSet({
-                            weightKg: Math.max(0, Math.round((currentSet.weightKg - inc) * 100) / 100),
+                            weightKg: Math.max(
+                              0,
+                              Math.round((currentSet.weightKg - inc) * 100) / 100
+                            ),
                           })
                         }
                         className="w-8 h-8 rounded-lg bg-zinc-950 text-zinc-300 font-bold"
@@ -477,22 +835,48 @@ export const GuidedWorkoutPlayer: React.FC<GuidedWorkoutPlayerProps> = ({
                   className="flex-1 h-16 rounded-2xl bg-gradient-to-r from-amber-400 via-amber-500 to-rose-500 text-zinc-950 font-extrabold text-lg uppercase flex items-center justify-center gap-2 shadow-xl shadow-amber-500/20 active:scale-[0.98] transition"
                   aria-label={timerPaused ? 'Reprendre' : 'Pause'}
                 >
-                  {timerPaused ? <Play className="w-7 h-7 fill-current" /> : <Pause className="w-7 h-7 fill-current" />}
+                  {timerPaused ? (
+                    <Play className="w-7 h-7 fill-current" />
+                  ) : (
+                    <Pause className="w-7 h-7 fill-current" />
+                  )}
                 </button>
               ) : (
                 <button
-                  onClick={handleCompleteCurrentStep}
-                  className="flex-1 h-16 rounded-2xl bg-gradient-to-r from-amber-400 via-amber-500 to-rose-500 text-zinc-950 font-extrabold flex items-center justify-center shadow-xl shadow-amber-500/20 active:scale-[0.98] transition"
+                  onClick={() => handleCompleteCurrentStep(false)}
+                  className={`relative overflow-hidden flex-1 h-16 rounded-2xl font-extrabold flex items-center justify-center active:scale-[0.98] transition ${
+                    tempoLocked
+                      ? 'bg-zinc-900 border border-amber-500/35 text-amber-300'
+                      : 'bg-gradient-to-r from-amber-400 via-amber-500 to-rose-500 text-zinc-950 shadow-xl shadow-amber-500/20'
+                  }`}
                   aria-label="Valider"
                 >
-                  <Check className="w-8 h-8 stroke-[3.5]" />
+                  {tempoLocked && (
+                    <div
+                      className="absolute inset-y-0 left-0 bg-amber-500/15 transition-all duration-500"
+                      style={{ width: `${tempoUnlockPct}%` }}
+                    />
+                  )}
+                  <span className="relative z-10 flex items-center gap-2">
+                    {tempoLocked ? (
+                      <>
+                        <ShieldCheck className="w-4 h-4 text-amber-400" />
+                        <span className="text-xs uppercase tracking-wider">
+                          Tempo • {Math.max(1, hardBlockSec - stepElapsedSec)}s
+                        </span>
+                      </>
+                    ) : (
+                      <Check className="w-8 h-8 stroke-[3.5]" />
+                    )}
+                  </span>
                 </button>
               )}
 
               <button
                 onClick={handleSkipStep}
                 className="w-16 h-16 rounded-2xl bg-zinc-900 border border-zinc-800 flex items-center justify-center text-zinc-300 active:scale-95 transition"
-                aria-label="Suivant"
+                aria-label="Passer cet exercice"
+                title="Passer (compte comme sauté dans le score Intégrité)"
               >
                 <SkipForward className="w-5 h-5 fill-current" />
               </button>
@@ -511,22 +895,18 @@ export const GuidedWorkoutPlayer: React.FC<GuidedWorkoutPlayerProps> = ({
               </div>
             </div>
 
-            {/* Next Exercise Preview */}
-            {nextEx && (
-              <div className="p-3.5 rounded-2xl bg-[#111115] border border-zinc-800 flex items-center justify-between gap-3 my-auto">
-                <div className="min-w-0">
-                  <p className="text-[10px] font-bold uppercase tracking-wider text-zinc-500">
-                    À suivre ({stepIndex + 1}/{steps.length})
-                  </p>
-                  <p className="text-sm font-bold text-white truncate">{nextEx.name}</p>
-                </div>
-                <span className="text-xs font-extrabold text-amber-400 shrink-0">
-                  {(nextAex?.mode ? nextAex.mode === 'timed' : nextEx.loadType === 'timed')
-                    ? `${nextAex?.sets[nextStep.setIdx]?.reps ?? 30}s`
-                    : `×${nextAex?.sets[nextStep.setIdx]?.reps ?? 10}`}
-                </span>
+            {/* Next Exercise Preview (stepIndex already points to upcoming exercise during rest!) */}
+            <div className="p-3.5 rounded-2xl bg-[#111115] border border-zinc-800 flex items-center justify-between gap-3 my-auto">
+              <div className="min-w-0">
+                <p className="text-[10px] font-bold uppercase tracking-wider text-zinc-500">
+                  À suivre ({stepIndex + 1}/{steps.length})
+                </p>
+                <p className="text-sm font-bold text-white truncate">{upcomingRestEx.name}</p>
               </div>
-            )}
+              <span className="text-xs font-extrabold text-amber-400 shrink-0">
+                {upcomingRestTimed ? `${upcomingRestSet.reps}s` : `×${upcomingRestSet.reps}`}
+              </span>
+            </div>
 
             <div className="grid grid-cols-2 gap-3">
               <button
@@ -537,8 +917,9 @@ export const GuidedWorkoutPlayer: React.FC<GuidedWorkoutPlayerProps> = ({
               </button>
               <button
                 onClick={() => {
+                  unlockWorkoutAudio();
                   vibrate(15);
-                  enterExercisePhase(stepIndex);
+                  enterExercisePhase(stepIndex, true);
                 }}
                 className="h-14 rounded-2xl bg-amber-500 text-zinc-950 font-extrabold text-sm uppercase tracking-wider"
               >
