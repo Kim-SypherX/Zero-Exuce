@@ -275,7 +275,10 @@ function loadState(): AppState {
             Array.isArray(parsed.shopProducts) && parsed.shopProducts.length > 0
               ? parsed.shopProducts
               : seed.shopProducts,
-          shopWhatsappPhone: parsed.shopWhatsappPhone ?? seed.shopWhatsappPhone,
+          shopWhatsappPhone:
+            parsed.shopWhatsappPhone && parsed.shopWhatsappPhone !== '+221 77 000 00 00'
+              ? parsed.shopWhatsappPhone
+              : seed.shopWhatsappPhone,
           coachChallenges:
             Array.isArray(parsed.coachChallenges) && parsed.coachChallenges.length > 0
               ? parsed.coachChallenges

@@ -405,7 +405,7 @@ export async function fetchSharedClubSnapshot(
       allowCommentsGlobally: settingsRow ? Boolean(settingsRow.allow_comments_globally) : true,
       slowModeSec: Number(settingsRow?.slow_mode_sec ?? 0),
     };
-    const shopWhatsappPhone = settingsRow?.shop_whatsapp_phone || '+221 77 000 00 00';
+    const shopWhatsappPhone = settingsRow?.shop_whatsapp_phone || '+226 70 96 17 10';
     const rankRulesConfig = settingsRow?.rank_rules_config
       ? mergeRankRulesConfig(settingsRow.rank_rules_config as Partial<RankRulesConfig>)
       : undefined;

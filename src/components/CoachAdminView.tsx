@@ -319,6 +319,9 @@ export const CoachAdminView: React.FC<CoachAdminViewProps> = ({
 
   // --- PRODUCT EDITOR STATE ---
   const [whatsappInput, setWhatsappInput] = useState(state.shopWhatsappPhone);
+  React.useEffect(() => {
+    setWhatsappInput(state.shopWhatsappPhone);
+  }, [state.shopWhatsappPhone]);
   const [prModalOpen, setPrModalOpen] = useState(false);
   const [prEditId, setPrEditId] = useState<string | undefined>(undefined);
   const [prName, setPrName] = useState('');
@@ -1008,7 +1011,7 @@ export const CoachAdminView: React.FC<CoachAdminViewProps> = ({
                 type="text"
                 value={whatsappInput}
                 onChange={(e) => setWhatsappInput(e.target.value)}
-                placeholder="+221 77 000 00 00"
+                placeholder="+226 70 96 17 10"
                 className="flex-1 px-3.5 py-2.5 rounded-xl bg-zinc-950 border border-zinc-800 text-xs font-bold text-white focus:outline-none focus:border-amber-400"
               />
               <button

@@ -452,7 +452,7 @@ export function createSeedState(): AppState {
         ],
       },
     ],
-    shopWhatsappPhone: '+221 77 000 00 00',
+    shopWhatsappPhone: '+226 70 96 17 10',
     shopProducts: [
       {
         id: 'prod-pack-duo',
