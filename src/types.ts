@@ -138,6 +138,27 @@ export interface AscensionTrialSpec {
   bossWorkout: WorkoutTemplate;
 }
 
+export interface RankRulesConfig {
+  // Weekly missed sessions before dropping 1 rank tier
+  missedSessionsDemotionThreshold: number; // default 3
+  // Redemption Quest ("Quête de Rattrapage") for E & B ranks
+  redemptionLowSessions: number; // default 2
+  redemptionLowDays: number; // default 2
+  // Redemption Quest ("Quête de Rattrapage") for A & S ranks
+  redemptionHighSessions: number; // default 3
+  redemptionHighDays: number; // default 3
+  // Redemption Quest validation rules
+  redemptionMinIntegrity: number; // default 75
+  redemptionRequireZeroSkips: boolean; // default true
+  redemptionTitleTemplate: string; // supports {rank}
+  redemptionDescTemplate: string; // supports {rank}, {sessions}, {days}, {integrity}
+  // Weekly Speed Mastery Bonus ("Bonus Vitesse")
+  speedBonusSessionsPerWeek: number; // default 4
+  speedBonusDaysReduction: number; // default 1.5
+  speedMinRatioPct: number; // default 50 (anti-cheat floor %)
+  speedMaxRatioPct: number; // default 85 (fast ceiling %)
+}
+
 export interface AscensionTrialResult {
   trialId: string;
   toCode: RankCode;
@@ -598,6 +619,8 @@ export interface AppState {
   coachChallenges: CoachChallenge[];
   coachWorkouts: CoachWorkout[];
   focusWorkouts: FocusWorkoutCard[];
+  ascensionTrials: AscensionTrialSpec[];
+  rankRulesConfig: RankRulesConfig;
   coachAuth: CoachCredentials;
   rankDiscipline: RankDisciplineState;
   hasCompletedOnboarding: boolean;

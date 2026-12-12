@@ -12,7 +12,10 @@ import {
 } from 'lucide-react';
 import { CompletedWorkout, UserProfile } from '../types';
 import { formatTonnageFun } from '../engine/trainingEngine';
-import { SPEED_BONUS_SESSIONS_PER_WEEK } from '../engine/rankMechanics';
+import {
+  SPEED_BONUS_DAYS_REDUCTION,
+  SPEED_BONUS_SESSIONS_PER_WEEK,
+} from '../engine/rankMechanics';
 import { generateShareCardDataUrl } from '../utils/shareCard';
 
 interface ShareCardModalProps {
@@ -21,6 +24,8 @@ interface ShareCardModalProps {
   consecutiveDays?: number;
   fastSessionsThisWeek?: number;
   speedBonusClaimedThisWeek?: boolean;
+  speedBonusSessionsPerWeek?: number;
+  speedBonusDaysReduction?: number;
   isJustFinished?: boolean;
   onClose: () => void;
 }
@@ -31,6 +36,8 @@ export const ShareCardModal: React.FC<ShareCardModalProps> = ({
   consecutiveDays,
   fastSessionsThisWeek = 0,
   speedBonusClaimedThisWeek = false,
+  speedBonusSessionsPerWeek = SPEED_BONUS_SESSIONS_PER_WEEK,
+  speedBonusDaysReduction = SPEED_BONUS_DAYS_REDUCTION,
   isJustFinished = false,
   onClose,
 }) => {
@@ -179,12 +186,13 @@ export const ShareCardModal: React.FC<ShareCardModalProps> = ({
               {isJustFinished && (
                 <div className="pt-1.5 border-t border-zinc-800/80 flex items-center justify-between text-[11px]">
                   <span className="text-zinc-400 flex items-center gap-1 font-semibold">
-                    <Zap className="w-3.5 h-3.5 text-amber-400" /> Bonus vitesse (-1,5j)
+                    <Zap className="w-3.5 h-3.5 text-amber-400" /> Bonus vitesse (-
+                    {String(speedBonusDaysReduction).replace('.', ',')}j)
                   </span>
                   <span className="font-extrabold text-emerald-400">
                     {speedBonusClaimedThisWeek
                       ? 'Débloqué cette semaine !'
-                      : `${fastSessionsThisWeek}/${SPEED_BONUS_SESSIONS_PER_WEEK} séances éclair`}
+                      : `${fastSessionsThisWeek}/${speedBonusSessionsPerWeek} séances éclair`}
                   </span>
                 </div>
               )}

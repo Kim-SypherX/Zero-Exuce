@@ -45,14 +45,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     [state.profile, state.workouts, state.restDays]
   );
   const streakRank = useMemo(() => {
-    const g = computeAscensionGateStatus(consecutiveDays, state.rankDiscipline);
+    const g = computeAscensionGateStatus(
+      consecutiveDays,
+      state.rankDiscipline,
+      state.ascensionTrials
+    );
     return {
       current: g.effectiveTier,
       next: g.nextTier,
       daysToNext: g.daysRemaining,
       progressPct: g.progressPct,
     };
-  }, [consecutiveDays, state.rankDiscipline]);
+  }, [consecutiveDays, state.rankDiscipline, state.ascensionTrials]);
 
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();

@@ -229,12 +229,16 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
     [state.profile, state.workouts, state.restDays]
   );
   const userRank = useMemo(() => {
-    const g = computeAscensionGateStatus(consecutiveDays, state.rankDiscipline);
+    const g = computeAscensionGateStatus(
+      consecutiveDays,
+      state.rankDiscipline,
+      state.ascensionTrials
+    );
     return {
       current: g.effectiveTier,
       next: g.nextTier,
     };
-  }, [consecutiveDays, state.rankDiscipline]);
+  }, [consecutiveDays, state.rankDiscipline, state.ascensionTrials]);
 
   const latestWorkoutTag = useMemo(() => {
     const last = state.workouts[state.workouts.length - 1];

@@ -1,6 +1,7 @@
 import { AppState } from '../types';
 import { getDefaultDailyFlash, todayISO } from '../engine/trainingEngine';
-import { createInitialRankDiscipline } from '../engine/rankMechanics';
+import { DEFAULT_RANK_RULES_CONFIG, createInitialRankDiscipline } from '../engine/rankMechanics';
+import { cloneDefaultAscensionTrials } from '../engine/ascensionQuests';
 import { FOCUS_WORKOUTS } from './bodyFocusWorkouts';
 import { createDefaultCoachCredentials } from '../engine/coachAuth';
 
@@ -649,6 +650,8 @@ export function createSeedState(): AppState {
       ...w,
       exercises: w.exercises.map((e) => ({ ...e })),
     })),
+    ascensionTrials: cloneDefaultAscensionTrials(),
+    rankRulesConfig: { ...DEFAULT_RANK_RULES_CONFIG },
     coachAuth: createDefaultCoachCredentials(),
     rankDiscipline: createInitialRankDiscipline(today),
     hasCompletedOnboarding: true,

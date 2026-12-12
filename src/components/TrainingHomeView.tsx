@@ -25,10 +25,7 @@ import {
   formatRankDays,
   getEffectiveRankDays,
 } from '../engine/trainingEngine';
-import {
-  MISSED_SESSIONS_DEMOTION_THRESHOLD,
-  SPEED_BONUS_SESSIONS_PER_WEEK,
-} from '../engine/rankMechanics';
+import { mergeRankRulesConfig } from '../engine/rankMechanics';
 import { computeAscensionGateStatus } from '../engine/ascensionQuests';
 import { RankUpMarquee } from './RankUpMarquee';
 import { RankBadgeSvg } from './RankBadgeSvg';
@@ -70,9 +67,15 @@ export const TrainingHomeView: React.FC<TrainingHomeViewProps> = ({
     [state.profile, state.workouts, state.restDays]
   );
 
+  const rules = useMemo(
+    () => mergeRankRulesConfig(state.rankRulesConfig),
+    [state.rankRulesConfig]
+  );
+  const speedDaysLabel = String(rules.speedBonusDaysReduction).replace('.', ',');
+
   const ascensionGate = useMemo(
-    () => computeAscensionGateStatus(consecutiveDays, state.rankDiscipline),
-    [consecutiveDays, state.rankDiscipline]
+    () => computeAscensionGateStatus(consecutiveDays, state.rankDiscipline, state.ascensionTrials),
+    [consecutiveDays, state.rankDiscipline, state.ascensionTrials]
   );
   const rankInfo = useMemo(
     () => ({
@@ -212,19 +215,19 @@ export const TrainingHomeView: React.FC<TrainingHomeViewProps> = ({
               {missedThisWeek > 0 && (
                 <span
                   className={`px-1.5 py-0.5 rounded-md text-[9.5px] font-extrabold border ${
-                    missedThisWeek >= 2
+                    missedThisWeek >= Math.max(1, rules.missedSessionsDemotionThreshold - 1)
                       ? 'bg-rose-500/15 border-rose-500/40 text-rose-300'
                       : 'bg-amber-500/10 border-amber-500/30 text-amber-300'
                   }`}
                 >
-                  Absences sem. {missedThisWeek}/{MISSED_SESSIONS_DEMOTION_THRESHOLD}
+                  Absences sem. {missedThisWeek}/{rules.missedSessionsDemotionThreshold}
                 </span>
               )}
               {(fastCountThisWeek > 0 || discipline?.speedBonusClaimedThisWeek) && (
                 <span className="px-1.5 py-0.5 rounded-md bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-[9.5px] font-extrabold">
                   {discipline?.speedBonusClaimedThisWeek
-                    ? 'Bonus -1,5j acquis cette semaine'
-                    : `Éclair ${fastCountThisWeek}/${SPEED_BONUS_SESSIONS_PER_WEEK} -> -1,5j`}
+                    ? `Bonus -${speedDaysLabel}j acquis cette semaine`
+                    : `Éclair ${fastCountThisWeek}/${rules.speedBonusSessionsPerWeek} -> -${speedDaysLabel}j`}
                 </span>
               )}
             </div>
@@ -249,7 +252,7 @@ export const TrainingHomeView: React.FC<TrainingHomeViewProps> = ({
                 <ShieldAlert className="w-3 h-3" /> Quête de Reconquête ({activeRedemption.durationDays}j)
               </span>
               <h3 className="font-display text-xl font-extrabold uppercase text-white">
-                Récupère ton Rang {activeRedemption.lostRankCode}
+                {activeRedemption.title}
               </h3>
               <p className="text-[11px] text-zinc-300 leading-snug">
                 {activeRedemption.description}

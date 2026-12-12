@@ -1,4 +1,5 @@
 import {
+  AscensionTrialSpec,
   BodyFocusKey,
   CoachChallenge,
   CoachChallengeGoalType,
@@ -17,6 +18,7 @@ import {
   ProductCategory,
   RankLetter,
   RankLevel,
+  RankRulesConfig,
   RankUpBannerEvent,
   RoutineExerciseSpec,
   SquadMember,
@@ -24,6 +26,8 @@ import {
 } from '../types';
 import { MuteDuration, USER_SELF_ID } from '../engine/communityEngine';
 import { normalizeRankCode } from '../engine/trainingEngine';
+import { mergeAscensionTrials } from '../engine/ascensionQuests';
+import { mergeRankRulesConfig } from '../engine/rankMechanics';
 import { isSupabaseConfigured, supabase } from './supabase';
 
 const MEMBER_IDENTITY_KEY = 'zero_excuse_member_identity_v1';
@@ -152,6 +156,8 @@ export interface SharedClubSnapshot {
   rankUpFeed: RankUpBannerEvent[];
   communitySettings: CommunitySettings;
   shopWhatsappPhone: string;
+  rankRulesConfig?: RankRulesConfig;
+  ascensionTrials?: AscensionTrialSpec[];
 }
 
 export async function fetchSharedClubSnapshot(
@@ -400,6 +406,12 @@ export async function fetchSharedClubSnapshot(
       slowModeSec: Number(settingsRow?.slow_mode_sec ?? 0),
     };
     const shopWhatsappPhone = settingsRow?.shop_whatsapp_phone || '+221 77 000 00 00';
+    const rankRulesConfig = settingsRow?.rank_rules_config
+      ? mergeRankRulesConfig(settingsRow.rank_rules_config as Partial<RankRulesConfig>)
+      : undefined;
+    const ascensionTrials = Array.isArray(settingsRow?.ascension_trials_config)
+      ? mergeAscensionTrials(settingsRow.ascension_trials_config as AscensionTrialSpec[])
+      : undefined;
 
     return {
       squad,
@@ -412,6 +424,8 @@ export async function fetchSharedClubSnapshot(
       rankUpFeed,
       communitySettings,
       shopWhatsappPhone,
+      rankRulesConfig,
+      ascensionTrials,
     };
   } catch {
     return null;
@@ -657,6 +671,33 @@ export async function coachUpdateClubSettingsRemote(patch: {
     p_allow_comments: patch.allowCommentsGlobally ?? null,
     p_slow_mode_sec: patch.slowModeSec ?? null,
     p_whatsapp_phone: patch.shopWhatsappPhone ?? null,
+  });
+}
+
+export async function coachUpdateRankRulesRemote(rules: RankRulesConfig): Promise<void> {
+  const token = getStoredCoachToken();
+  if (!supabase || !token) return;
+  await supabase.rpc('coach_update_rank_rules', {
+    p_session_token: token,
+    p_rank_rules: rules,
+  });
+}
+
+export async function coachUpdateAscensionTrialsRemote(
+  trials: AscensionTrialSpec[]
+): Promise<void> {
+  const token = getStoredCoachToken();
+  if (!supabase || !token) return;
+  // Upload any newly picked data-URL cover images to Supabase Storage before saving
+  const uploaded = await Promise.all(
+    trials.map(async (t) => ({
+      ...t,
+      coverImage: (await uploadMediaIfDataUrl('covers', t.coverImage)) || t.coverImage,
+    }))
+  );
+  await supabase.rpc('coach_update_ascension_trials', {
+    p_session_token: token,
+    p_trials: uploaded,
   });
 }
 

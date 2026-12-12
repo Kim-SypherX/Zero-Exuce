@@ -2,9 +2,11 @@ import { EXERCISE_MAP } from '../data/exercises';
 import {
   ActiveWorkout,
   AscensionTrialResult,
+  AscensionTrialSpec,
   CompletedWorkout,
   RankCode,
   RankDisciplineState,
+  RankRulesConfig,
   RedemptionQuest,
   RestDayLog,
   UserProfile,
@@ -26,6 +28,76 @@ import {
 export const SPEED_BONUS_SESSIONS_PER_WEEK = 4;
 export const SPEED_BONUS_DAYS_REDUCTION = 1.5;
 export const MISSED_SESSIONS_DEMOTION_THRESHOLD = 3;
+
+export const DEFAULT_RANK_RULES_CONFIG: RankRulesConfig = {
+  missedSessionsDemotionThreshold: 3,
+  redemptionLowSessions: 2,
+  redemptionLowDays: 2,
+  redemptionHighSessions: 3,
+  redemptionHighDays: 3,
+  redemptionMinIntegrity: 75,
+  redemptionRequireZeroSkips: true,
+  redemptionTitleTemplate: 'Quête de Rattrapage : Rang {rank}',
+  redemptionDescTemplate:
+    'Valide {sessions} séances propres (intégrité ≥ {integrity}%) en {days} jours pour récupérer immédiatement ton Rang {rank}.',
+  speedBonusSessionsPerWeek: 4,
+  speedBonusDaysReduction: 1.5,
+  speedMinRatioPct: 50,
+  speedMaxRatioPct: 85,
+};
+
+export function mergeRankRulesConfig(partial?: Partial<RankRulesConfig> | null): RankRulesConfig {
+  const base = { ...DEFAULT_RANK_RULES_CONFIG };
+  if (!partial) return base;
+  const clamp = (val: unknown, min: number, max: number, fallback: number) => {
+    const n = Number(val);
+    if (!Number.isFinite(n)) return fallback;
+    return Math.min(max, Math.max(min, n));
+  };
+  return {
+    missedSessionsDemotionThreshold: Math.round(
+      clamp(partial.missedSessionsDemotionThreshold, 2, 6, base.missedSessionsDemotionThreshold)
+    ),
+    redemptionLowSessions: Math.round(
+      clamp(partial.redemptionLowSessions, 1, 6, base.redemptionLowSessions)
+    ),
+    redemptionLowDays: Math.round(
+      clamp(partial.redemptionLowDays, 1, 7, base.redemptionLowDays)
+    ),
+    redemptionHighSessions: Math.round(
+      clamp(partial.redemptionHighSessions, 1, 6, base.redemptionHighSessions)
+    ),
+    redemptionHighDays: Math.round(
+      clamp(partial.redemptionHighDays, 1, 7, base.redemptionHighDays)
+    ),
+    redemptionMinIntegrity: Math.round(
+      clamp(partial.redemptionMinIntegrity, 50, 98, base.redemptionMinIntegrity)
+    ),
+    redemptionRequireZeroSkips:
+      typeof partial.redemptionRequireZeroSkips === 'boolean'
+        ? partial.redemptionRequireZeroSkips
+        : base.redemptionRequireZeroSkips,
+    redemptionTitleTemplate:
+      typeof partial.redemptionTitleTemplate === 'string' && partial.redemptionTitleTemplate.trim()
+        ? partial.redemptionTitleTemplate.trim()
+        : base.redemptionTitleTemplate,
+    redemptionDescTemplate:
+      typeof partial.redemptionDescTemplate === 'string' && partial.redemptionDescTemplate.trim()
+        ? partial.redemptionDescTemplate.trim()
+        : base.redemptionDescTemplate,
+    speedBonusSessionsPerWeek: Math.round(
+      clamp(partial.speedBonusSessionsPerWeek, 2, 7, base.speedBonusSessionsPerWeek)
+    ),
+    speedBonusDaysReduction:
+      Math.round(clamp(partial.speedBonusDaysReduction, 0.5, 5.0, base.speedBonusDaysReduction) * 2) / 2,
+    speedMinRatioPct: Math.round(
+      clamp(partial.speedMinRatioPct, 35, 70, base.speedMinRatioPct)
+    ),
+    speedMaxRatioPct: Math.round(
+      clamp(partial.speedMaxRatioPct, 70, 95, base.speedMaxRatioPct)
+    ),
+  };
+}
 
 function toISODateLocal(d: Date): string {
   const y = d.getFullYear();
@@ -145,7 +217,13 @@ export function getMinHumanDurationSec(
  *  4. Screen/tab backgrounding ratio during active work
  *  5. Credible execution speed window (50% to 85% of planned duration -> e.g. 10m for 15m)
  */
-export function evaluateWorkoutIntegrity(active: ActiveWorkout): WorkoutIntegrityReport {
+export function evaluateWorkoutIntegrity(
+  active: ActiveWorkout,
+  rulesConfig?: Partial<RankRulesConfig>
+): WorkoutIntegrityReport {
+  const rules = mergeRankRulesConfig(rulesConfig);
+  const minRatio = rules.speedMinRatioPct / 100;
+  const maxRatio = rules.speedMaxRatioPct / 100;
   const totalSteps = active.exercises.reduce((acc, aex) => acc + aex.sets.length, 0);
   const completedSteps = active.exercises.reduce(
     (acc, aex) => acc + aex.sets.filter((s) => s.completed).length,
@@ -210,19 +288,19 @@ export function evaluateWorkoutIntegrity(active: ActiveWorkout): WorkoutIntegrit
     reasons.push('Application mise en arrière-plan trop longtemps pendant les séries');
   }
 
-  // Check 5: Physically impossible total speed (< 50% of planned duration)
-  const impossiblyFast = plannedMin >= 7 && ratioToPlanned < 0.5;
+  // Check 5: Physically impossible total speed (< minRatio of planned duration)
+  const impossiblyFast = plannedMin >= 7 && ratioToPlanned < minRatio;
   if (impossiblyFast) {
     score -= 45;
     reasons.push(
-      `Temps total trop court (${actualMin} min vs ${plannedMin} min prévues — plancher crédible 50%)`
+      `Temps total trop court (${actualMin} min vs ${plannedMin} min prévues — plancher crédible ${rules.speedMinRatioPct}%)`
     );
   }
 
   score = Math.max(0, Math.min(100, Math.round(score)));
 
-  // Determine status & eligibility for the -1,5j weekly speed mastery bonus
-  const inFastWindow = plannedMin >= 7 && ratioToPlanned >= 0.5 && ratioToPlanned <= 0.85;
+  // Determine status & eligibility for the weekly speed mastery bonus
+  const inFastWindow = plannedMin >= 7 && ratioToPlanned >= minRatio && ratioToPlanned <= maxRatio;
   let status: WorkoutIntegrityReport['status'] = 'verified';
   let verdictLabel = 'Séance vérifiée • Exécution propre';
 
@@ -247,7 +325,7 @@ export function evaluateWorkoutIntegrity(active: ActiveWorkout): WorkoutIntegrit
   if (reasons.length === 0) {
     reasons.push(
       eligibleForSpeedBonus
-        ? '100% des séries complétées, tempo biomécanique respecté et zone éclair (50%–85%) validée.'
+        ? `100% des séries complétées, tempo biomécanique respecté et zone éclair (${rules.speedMinRatioPct}%–${rules.speedMaxRatioPct}%) validée.`
         : '100% des séries complétées avec un rythme authentique.'
     );
   }
@@ -276,26 +354,44 @@ export function evaluateWorkoutIntegrity(active: ActiveWorkout): WorkoutIntegrit
 // WEEKLY MISSED SESSIONS, DEMOTION & REDEMPTION QUESTS
 // ============================================================================
 
+export function renderRedemptionTemplate(
+  template: string,
+  vars: { rank: RankCode; sessions: number; days: number; integrity: number }
+): string {
+  return template
+    .replace(/\{rank\}/g, vars.rank)
+    .replace(/\{sessions\}/g, String(vars.sessions))
+    .replace(/\{days\}/g, String(vars.days))
+    .replace(/\{integrity\}/g, String(vars.integrity));
+}
+
 export function buildRedemptionQuest(
   lostRankCode: RankCode,
   droppedToCode: RankCode,
-  now = new Date()
+  now = new Date(),
+  rulesConfig?: Partial<RankRulesConfig>
 ): RedemptionQuest {
+  const rules = mergeRankRulesConfig(rulesConfig);
   const lostTier = STREAK_RANK_LADDER.find((t) => t.code === lostRankCode) ?? STREAK_RANK_LADDER[1];
-  // E/B tiers -> recover in 2 days (2 verified sessions); A/S tiers -> recover in 3 days (3 verified sessions)
   const isHighRank = lostTier.letter === 'A' || lostTier.letter === 'S';
-  const durationDays = isHighRank ? 3 : 2;
-  const targetSessions = isHighRank ? 3 : 2;
+  const durationDays = isHighRank ? rules.redemptionHighDays : rules.redemptionLowDays;
+  const targetSessions = isHighRank ? rules.redemptionHighSessions : rules.redemptionLowSessions;
 
   const expiresAt = new Date(now.getTime() + durationDays * 24 * 3600000).toISOString();
+  const vars = {
+    rank: lostTier.code,
+    sessions: targetSessions,
+    days: durationDays,
+    integrity: rules.redemptionMinIntegrity,
+  };
 
   return {
     id: uid('redemp'),
     lostRankCode: lostTier.code,
     lostRankMinDays: lostTier.minDays,
     droppedToCode,
-    title: `Quête de Reconquête : Rang ${lostTier.code}`,
-    description: `Valide ${targetSessions} séances propres (intégrité ≥ 75%, sans sauter d’exercice) en ${durationDays} jours pour récupérer immédiatement ton Rang ${lostTier.code}.`,
+    title: renderRedemptionTemplate(rules.redemptionTitleTemplate, vars),
+    description: renderRedemptionTemplate(rules.redemptionDescTemplate, vars),
     targetSessions,
     completedSessions: 0,
     completedDates: [],
@@ -325,8 +421,11 @@ export function evaluateWeeklyDiscipline(params: {
   workouts: CompletedWorkout[];
   restDays: RestDayLog[];
   discipline: RankDisciplineState;
+  rulesConfig?: Partial<RankRulesConfig>;
+  customTrials?: AscensionTrialSpec[];
   todayStr?: string;
 }): DisciplineEvaluationResult {
+  const rules = mergeRankRulesConfig(params.rulesConfig);
   const todayStr = params.todayStr ?? todayISO();
   const weekKey = getISOWeekKey(todayStr);
   const joinedDate = (params.profile.joinedAt || todayStr).slice(0, 10);
@@ -401,15 +500,24 @@ export function evaluateWeeklyDiscipline(params: {
   nextDiscipline.missedConsecutiveThisWeek = liveConsecutiveMissed;
   nextDiscipline.missedDatesThisWeek = trainedToday ? [] : currentRun;
 
-  // Trigger demotion if 3+ consecutive missed days occurred this week & not yet demoted this week
-  const currentTier = computeAscensionGateStatus(currentRankDays, nextDiscipline).effectiveTier;
+  // Trigger demotion if consecutive missed days reach Coach threshold & not yet demoted this week
+  const currentTier = computeAscensionGateStatus(
+    currentRankDays,
+    nextDiscipline,
+    params.customTrials
+  ).effectiveTier;
   if (
-    maxMissedRun.length >= MISSED_SESSIONS_DEMOTION_THRESHOLD &&
+    maxMissedRun.length >= rules.missedSessionsDemotionThreshold &&
     !nextDiscipline.demotedThisWeek &&
     currentTier.index > 0
   ) {
     const prevTier = STREAK_RANK_LADDER[currentTier.index - 1];
-    const quest = buildRedemptionQuest(currentTier.code, prevTier.code, parseISODateLocal(todayStr));
+    const quest = buildRedemptionQuest(
+      currentTier.code,
+      prevTier.code,
+      parseISODateLocal(todayStr),
+      rules
+    );
     nextDiscipline = {
       ...nextDiscipline,
       demotedThisWeek: true,
@@ -470,8 +578,11 @@ export function applyWorkoutRankProgression(params: {
   discipline: RankDisciplineState;
   completedWorkout: CompletedWorkout;
   ascensionTrialTarget?: RankCode;
+  customTrials?: AscensionTrialSpec[];
+  rulesConfig?: Partial<RankRulesConfig>;
   todayStr?: string;
 }): WorkoutRankOutcome {
+  const rules = mergeRankRulesConfig(params.rulesConfig);
   const todayStr = params.todayStr ?? params.completedWorkout.finishedAt.slice(0, 10);
   const weekKey = getISOWeekKey(todayStr);
   const prevRankDays = getEffectiveRankDays(
@@ -486,7 +597,7 @@ export function applyWorkoutRankProgression(params: {
     unlockedRankCodes: [...(params.discipline.unlockedRankCodes ?? ['E'])],
     trialAttemptsByTarget: { ...(params.discipline.trialAttemptsByTarget ?? {}) },
   };
-  const prevGate = computeAscensionGateStatus(prevRankDays, baseDisc);
+  const prevGate = computeAscensionGateStatus(prevRankDays, baseDisc, params.customTrials);
   const prevTier = prevGate.effectiveTier;
 
   let nextDiscipline: RankDisciplineState =
@@ -555,16 +666,16 @@ export function applyWorkoutRankProgression(params: {
     };
 
     if (
-      nextFastDates.length >= SPEED_BONUS_SESSIONS_PER_WEEK &&
+      nextFastDates.length >= rules.speedBonusSessionsPerWeek &&
       !nextDiscipline.speedBonusClaimedThisWeek
     ) {
-      nextRankDays = Math.round((nextRankDays + SPEED_BONUS_DAYS_REDUCTION) * 10) / 10;
+      nextRankDays = Math.round((nextRankDays + rules.speedBonusDaysReduction) * 10) / 10;
       earnedSpeedBonus = true;
       nextDiscipline = {
         ...nextDiscipline,
         speedBonusClaimedThisWeek: true,
         speedBonusDaysTotal:
-          Math.round((nextDiscipline.speedBonusDaysTotal + SPEED_BONUS_DAYS_REDUCTION) * 10) / 10,
+          Math.round((nextDiscipline.speedBonusDaysTotal + rules.speedBonusDaysReduction) * 10) / 10,
       };
     }
   }
@@ -573,7 +684,7 @@ export function applyWorkoutRankProgression(params: {
   let ascensionResult: AscensionTrialResult | undefined;
   let ascensionRewardXp = 0;
   if (params.ascensionTrialTarget && integrity) {
-    const trial = getAscensionTrialForTarget(params.ascensionTrialTarget);
+    const trial = getAscensionTrialForTarget(params.ascensionTrialTarget, params.customTrials);
     if (trial) {
       ascensionResult = evaluateAscensionTrialAttempt(trial, integrity);
       const prevAttempts = nextDiscipline.trialAttemptsByTarget[trial.toCode] ?? 0;
@@ -594,14 +705,21 @@ export function applyWorkoutRankProgression(params: {
     }
   }
 
-  // 4. Redemption Quest Progression (recover lost rank in 2–3 days with clean verified sessions)
+  // 4. Redemption Quest Progression (recover lost rank in Coach-configured days/sessions)
   let redemptionProgressed = false;
   let redemptionCompleted = false;
   let restoredRankCode: RankCode | undefined;
 
   const quest = nextDiscipline.activeRedemptionQuest;
-  if (quest && !quest.completed && !quest.failed && isCleanSession) {
-    const notExpired = Date.now() <= new Date(quest.expiresAt).getTime();
+  const cleanForRedemption =
+    !rejectedForCheat &&
+    (!integrity ||
+      (integrity.score >= rules.redemptionMinIntegrity &&
+        (!rules.redemptionRequireZeroSkips || integrity.skippedSteps === 0)));
+
+  if (quest && !quest.completed && !quest.failed && cleanForRedemption) {
+    const workoutTs = new Date(params.completedWorkout.finishedAt).getTime() || Date.now();
+    const notExpired = workoutTs <= new Date(quest.expiresAt).getTime();
     if (notExpired) {
       const nextCount = Math.min(quest.targetSessions, quest.completedSessions + 1);
       const nextDates = quest.completedDates.includes(todayStr)
@@ -636,7 +754,7 @@ export function applyWorkoutRankProgression(params: {
   }
 
   // 5. Official Rank Promotion Check (requires BOTH days threshold AND all Ascension Quest objectives!)
-  let gateAfter = computeAscensionGateStatus(nextRankDays, nextDiscipline);
+  let gateAfter = computeAscensionGateStatus(nextRankDays, nextDiscipline, params.customTrials);
   while (gateAfter.nextTier && gateAfter.daysReady && gateAfter.allTrialObjectivesMet) {
     const targetCode = gateAfter.nextTier.code;
     nextDiscipline = {
@@ -647,7 +765,7 @@ export function applyWorkoutRankProgression(params: {
       cleanSessionsSinceLastRank: 0,
       fastSessionsSinceLastRank: 0,
     };
-    gateAfter = computeAscensionGateStatus(nextRankDays, nextDiscipline);
+    gateAfter = computeAscensionGateStatus(nextRankDays, nextDiscipline, params.customTrials);
   }
 
   const nextTier = gateAfter.effectiveTier;

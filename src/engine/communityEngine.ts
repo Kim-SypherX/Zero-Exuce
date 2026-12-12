@@ -246,7 +246,11 @@ function getCurrentActorInfo(state: AppState): {
     handle: state.profile.handle,
     avatarUrl: state.profile.avatarUrl,
     avatarPreset: state.profile.avatarPreset ?? 'alex',
-    rankCode: computeAscensionGateStatus(consecutiveDays, state.rankDiscipline).effectiveTier.code,
+    rankCode: computeAscensionGateStatus(
+      consecutiveDays,
+      state.rankDiscipline,
+      state.ascensionTrials
+    ).effectiveTier.code,
     isCoach: false,
   };
 }

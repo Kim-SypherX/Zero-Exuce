@@ -28,6 +28,7 @@ import {
   ModerationLogEntry,
   ProgressPhoto,
   RankCode,
+  RankRulesConfig,
   RankUpBannerEvent,
   UserProfile,
   WorkoutTemplate,
@@ -45,14 +46,18 @@ import {
   uid,
 } from './engine/trainingEngine';
 import {
-  SPEED_BONUS_SESSIONS_PER_WEEK,
   applyWorkoutRankProgression,
   createInitialRankDiscipline,
   evaluateWeeklyDiscipline,
   evaluateWorkoutIntegrity,
   getISOWeekKey,
+  mergeRankRulesConfig,
 } from './engine/rankMechanics';
-import { computeAscensionGateStatus } from './engine/ascensionQuests';
+import {
+  cloneDefaultAscensionTrials,
+  computeAscensionGateStatus,
+  mergeAscensionTrials,
+} from './engine/ascensionQuests';
 import { unlockWorkoutAudio } from './utils/workoutCoachAudio';
 import {
   MuteDuration,
@@ -109,7 +114,9 @@ import {
   coachToggleProductStockRemote,
   coachUnbanMemberRemote,
   coachUnmuteMemberRemote,
+  coachUpdateAscensionTrialsRemote,
   coachUpdateClubSettingsRemote,
+  coachUpdateRankRulesRemote,
   coachUpsertChallengeRemote,
   coachUpsertFocusWorkoutRemote,
   coachUpsertProductRemote,
@@ -281,6 +288,8 @@ function loadState(): AppState {
             Array.isArray(parsed.focusWorkouts) && parsed.focusWorkouts.length > 0
               ? parsed.focusWorkouts
               : seed.focusWorkouts,
+          ascensionTrials: mergeAscensionTrials(parsed.ascensionTrials),
+          rankRulesConfig: mergeRankRulesConfig(parsed.rankRulesConfig),
           coachAuth:
             parsed.coachAuth && parsed.coachAuth.username && parsed.coachAuth.passwordHash
               ? parsed.coachAuth
@@ -409,6 +418,12 @@ export function App() {
         shopProducts: snap.shopProducts.length > 0 ? snap.shopProducts : prev.shopProducts,
         shopWhatsappPhone: snap.shopWhatsappPhone,
         communitySettings: snap.communitySettings,
+        ascensionTrials: snap.ascensionTrials
+          ? mergeAscensionTrials(snap.ascensionTrials)
+          : prev.ascensionTrials,
+        rankRulesConfig: snap.rankRulesConfig
+          ? mergeRankRulesConfig(snap.rankRulesConfig)
+          : prev.rankRulesConfig,
         communityPosts: snap.communityPosts.map((p) => ({
           ...p,
           likedByUser: likedPostIds.has(p.id),
@@ -459,7 +474,7 @@ export function App() {
     }
   }, [state.hasCreatedAccount, onCoachPortal]);
 
-  // Evaluate weekly discipline (3 consecutive missed sessions in same week -> -1 rank + Redemption Quest)
+  // Evaluate weekly discipline (missed sessions threshold -> -1 rank + Redemption Quest)
   useEffect(() => {
     if (!state.hasCreatedAccount || onCoachPortal) return;
     const evalRes = evaluateWeeklyDiscipline({
@@ -467,6 +482,8 @@ export function App() {
       workouts: state.workouts,
       restDays: state.restDays,
       discipline: state.rankDiscipline ?? createInitialRankDiscipline(),
+      rulesConfig: state.rankRulesConfig,
+      customTrials: state.ascensionTrials,
     });
 
     const curDays = getEffectiveRankDays(state.profile, state.workouts, state.restDays);
@@ -496,7 +513,14 @@ export function App() {
         });
       }
     }
-  }, [state.hasCreatedAccount, onCoachPortal, state.workouts.length, state.restDays.length]);
+  }, [
+    state.hasCreatedAccount,
+    onCoachPortal,
+    state.workouts.length,
+    state.restDays.length,
+    state.rankRulesConfig,
+    state.ascensionTrials,
+  ]);
 
   useEffect(() => {
     const onOnline = () => setIsOffline(false);
@@ -547,8 +571,8 @@ export function App() {
   );
 
   const ascensionGate = useMemo(
-    () => computeAscensionGateStatus(consecutiveDays, state.rankDiscipline),
-    [consecutiveDays, state.rankDiscipline]
+    () => computeAscensionGateStatus(consecutiveDays, state.rankDiscipline, state.ascensionTrials),
+    [consecutiveDays, state.rankDiscipline, state.ascensionTrials]
   );
   const streakRank = useMemo(
     () => ({
@@ -658,7 +682,9 @@ export function App() {
   };
 
   const handleFinishWorkout = (finalWorkout: ActiveWorkout) => {
-    const integrity = evaluateWorkoutIntegrity(finalWorkout);
+    const activeRules = mergeRankRulesConfig(state.rankRulesConfig);
+    const speedDaysLabel = String(activeRules.speedBonusDaysReduction).replace('.', ',');
+    const integrity = evaluateWorkoutIntegrity(finalWorkout, activeRules);
     const baseCompleted = finalizeWorkout(
       finalWorkout,
       state.workouts,
@@ -676,6 +702,8 @@ export function App() {
       discipline: state.rankDiscipline ?? createInitialRankDiscipline(),
       completedWorkout: completed,
       ascensionTrialTarget: finalWorkout.ascensionTrialTarget,
+      customTrials: state.ascensionTrials,
+      rulesConfig: activeRules,
     });
     if (outcome.ascensionResult) {
       completed.ascensionResult = outcome.ascensionResult;
@@ -695,10 +723,10 @@ export function App() {
       }
     }
     if (outcome.earnedSpeedBonus) {
-      extraWins.push('Bonus Vitesse débloqué : -1,5j sur le temps de passage de rang');
+      extraWins.push(`Bonus Vitesse débloqué : -${speedDaysLabel}j sur le temps de passage de rang`);
     } else if (integrity.eligibleForSpeedBonus) {
       extraWins.push(
-        `Séance Éclair vérifiée (${outcome.fastSessionsCountThisWeek}/${SPEED_BONUS_SESSIONS_PER_WEEK} cette semaine -> -1,5j)`
+        `Séance Éclair vérifiée (${outcome.fastSessionsCountThisWeek}/${activeRules.speedBonusSessionsPerWeek} cette semaine -> -${speedDaysLabel}j)`
       );
     }
     if (outcome.redemptionCompleted && outcome.restoredRankCode) {
@@ -717,7 +745,11 @@ export function App() {
     const nextWorkouts = [...state.workouts, completed];
     const nextDays = outcome.nextRankDays;
     const prevRankCode = outcome.prevRankCode;
-    const nextRank = computeAscensionGateStatus(nextDays, outcome.nextDiscipline).effectiveTier;
+    const nextRank = computeAscensionGateStatus(
+      nextDays,
+      outcome.nextDiscipline,
+      state.ascensionTrials
+    ).effectiveTier;
     const rankedUp = outcome.rankedUp;
     const crossedMajorRank = outcome.crossedMajorRank;
 
@@ -785,7 +817,8 @@ export function App() {
             nextRank.index >
             computeAscensionGateStatus(
               getEffectiveRankDays(prev.profile, prev.workouts, prev.restDays),
-              prev.rankDiscipline
+              prev.rankDiscipline,
+              prev.ascensionTrials
             ).effectiveTier.index
               ? nextRank.code
               : prev.profile.highestRankCode ?? nextRank.code,
@@ -814,7 +847,7 @@ export function App() {
       consecutiveDays: Math.floor(nextDays),
       xp: state.profile.xp + (outcome.rejectedForCheat ? 0 : completed.xpEarned) + (rankedUp ? 120 : 0),
       statusNote: outcome.earnedSpeedBonus
-        ? `Bonus vitesse -1,5j débloqué (${completed.name})`
+        ? `Bonus vitesse -${speedDaysLabel}j débloqué (${completed.name})`
         : `Séance « ${completed.name} » validée (${integrity.score}% intégrité)`,
     });
     for (const ch of state.coachChallenges) {
@@ -853,7 +886,7 @@ export function App() {
 
     const prevDays = getEffectiveRankDays(state.profile, state.workouts, state.restDays);
     const baseDisc = state.rankDiscipline ?? createInitialRankDiscipline(t);
-    const prevGate = computeAscensionGateStatus(prevDays, baseDisc);
+    const prevGate = computeAscensionGateStatus(prevDays, baseDisc, state.ascensionTrials);
     const prevRank = prevGate.effectiveTier;
     const nextRestDays = [...state.restDays, { date: t, xpEarned: 25, note: 'Repos validé' }];
 
@@ -869,7 +902,7 @@ export function App() {
       missedDatesThisWeek: [],
       lastEvaluatedDate: t,
     };
-    let gateAfter = computeAscensionGateStatus(nextDays, nextDisc);
+    let gateAfter = computeAscensionGateStatus(nextDays, nextDisc, state.ascensionTrials);
     while (gateAfter.nextTier && gateAfter.daysReady && gateAfter.allTrialObjectivesMet) {
       const targetCode = gateAfter.nextTier.code;
       nextDisc = {
@@ -880,7 +913,7 @@ export function App() {
         cleanSessionsSinceLastRank: 0,
         fastSessionsSinceLastRank: 0,
       };
-      gateAfter = computeAscensionGateStatus(nextDays, nextDisc);
+      gateAfter = computeAscensionGateStatus(nextDays, nextDisc, state.ascensionTrials);
     }
 
     const nextRank = gateAfter.effectiveTier;
@@ -1235,6 +1268,27 @@ export function App() {
     void coachResetFocusWorkoutsRemote(FOCUS_WORKOUTS).then(() => refreshFromSupabase());
   };
 
+  const handleSaveAscensionTrial = (trial: AscensionTrialSpec) => {
+    const currentList = mergeAscensionTrials(state.ascensionTrials);
+    const nextList = currentList.map((item) =>
+      item.toCode === trial.toCode ? trial : item
+    );
+    setState((prev) => ({ ...prev, ascensionTrials: nextList }));
+    void coachUpdateAscensionTrialsRemote(nextList).then(() => refreshFromSupabase());
+  };
+
+  const handleResetAscensionTrials = () => {
+    const defaults = cloneDefaultAscensionTrials();
+    setState((prev) => ({ ...prev, ascensionTrials: defaults }));
+    void coachUpdateAscensionTrialsRemote(defaults).then(() => refreshFromSupabase());
+  };
+
+  const handleSaveRankRulesConfig = (rules: RankRulesConfig) => {
+    const merged = mergeRankRulesConfig(rules);
+    setState((prev) => ({ ...prev, rankRulesConfig: merged }));
+    void coachUpdateRankRulesRemote(merged).then(() => refreshFromSupabase());
+  };
+
   const handleUpdateCoachAuth = (creds: CoachCredentials) => {
     setState((prev) => ({ ...prev, coachAuth: creds }));
   };
@@ -1402,6 +1456,9 @@ export function App() {
             onToggleProductStock={handleToggleProductStock}
             onDeleteProduct={handleDeleteCoachProduct}
             onUpdateWhatsappPhone={handleUpdateWhatsappPhone}
+            onSaveAscensionTrial={handleSaveAscensionTrial}
+            onResetAscensionTrials={handleResetAscensionTrials}
+            onSaveRankRulesConfig={handleSaveRankRulesConfig}
             onCreatePost={handleCreatePost}
             onDeletePost={handleDeletePost}
             onTogglePinPost={handleTogglePinPost}
@@ -1722,6 +1779,8 @@ export function App() {
         consecutiveDays={consecutiveDays}
         fastSessionsThisWeek={state.rankDiscipline?.fastVerifiedDatesThisWeek?.length ?? 0}
         speedBonusClaimedThisWeek={Boolean(state.rankDiscipline?.speedBonusClaimedThisWeek)}
+        speedBonusSessionsPerWeek={state.rankRulesConfig.speedBonusSessionsPerWeek}
+        speedBonusDaysReduction={state.rankRulesConfig.speedBonusDaysReduction}
         isJustFinished={shareModalWorkout?.justFinished}
         onClose={() => setShareModalWorkout(null)}
       />

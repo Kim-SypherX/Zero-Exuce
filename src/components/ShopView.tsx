@@ -56,9 +56,13 @@ export const ShopView: React.FC<ShopViewProps> = ({ state }) => {
   );
   const userRank = useMemo(
     () => ({
-      current: computeAscensionGateStatus(consecutiveDays, state.rankDiscipline).effectiveTier,
+      current: computeAscensionGateStatus(
+        consecutiveDays,
+        state.rankDiscipline,
+        state.ascensionTrials
+      ).effectiveTier,
     }),
-    [consecutiveDays, state.rankDiscipline]
+    [consecutiveDays, state.rankDiscipline, state.ascensionTrials]
   );
 
   const getEffectivePrice = (p: CoachProduct): { finalPrice: number; discountPct: number } => {

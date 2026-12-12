@@ -207,8 +207,8 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
   );
 
   const ascensionGate = useMemo(
-    () => computeAscensionGateStatus(consecutiveDays, state.rankDiscipline),
-    [consecutiveDays, state.rankDiscipline]
+    () => computeAscensionGateStatus(consecutiveDays, state.rankDiscipline, state.ascensionTrials),
+    [consecutiveDays, state.rankDiscipline, state.ascensionTrials]
   );
   const userRank = useMemo(
     () => ({

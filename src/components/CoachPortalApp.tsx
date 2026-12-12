@@ -8,6 +8,7 @@ import {
   ArrowLeft,
   Dumbbell,
   Trophy,
+  Swords,
   ShoppingBag,
   MessageSquare,
   KeyRound,
@@ -17,6 +18,7 @@ import {
 } from 'lucide-react';
 import {
   AppState,
+  AscensionTrialSpec,
   CoachChallenge,
   CoachCredentials,
   CoachProduct,
@@ -25,6 +27,7 @@ import {
   CommunitySettings,
   FocusWorkoutCard,
   ModerationLogEntry,
+  RankRulesConfig,
   WorkoutTemplate,
 } from '../types';
 import {
@@ -50,10 +53,11 @@ import { COACH_AVATAR_URL, COACH_NAME, MuteDuration } from '../engine/communityE
 import { BrandLogo } from './BrandLogo';
 import { AthleteAvatar } from './AthleteAvatar';
 import { CoachAdminSection, CoachAdminView } from './CoachAdminView';
+import { CoachRankQuestsAdmin } from './CoachRankQuestsAdmin';
 import { CommunityView } from './CommunityView';
 import { playSetCompleteCue } from '../utils/audio';
 
-type PortalTab = CoachAdminSection | 'community' | 'security';
+type PortalTab = CoachAdminSection | 'rank_quests' | 'community' | 'security';
 
 interface CoachPortalAppProps {
   state: AppState;
@@ -78,6 +82,9 @@ interface CoachPortalAppProps {
   onToggleProductStock: (productId: string) => void;
   onDeleteProduct: (productId: string) => void;
   onUpdateWhatsappPhone: (phone: string) => void;
+  onSaveAscensionTrial: (trial: AscensionTrialSpec) => void;
+  onResetAscensionTrials: () => void;
+  onSaveRankRulesConfig: (rules: RankRulesConfig) => void;
   // Community moderation handlers (operated in verified Coach session)
   onCreatePost: (input: {
     content: string;
@@ -118,6 +125,9 @@ export const CoachPortalApp: React.FC<CoachPortalAppProps> = ({
   onToggleProductStock,
   onDeleteProduct,
   onUpdateWhatsappPhone,
+  onSaveAscensionTrial,
+  onResetAscensionTrials,
+  onSaveRankRulesConfig,
   onCreatePost,
   onDeletePost,
   onTogglePinPost,
@@ -420,6 +430,7 @@ export const CoachPortalApp: React.FC<CoachPortalAppProps> = ({
   }[] = [
     { id: 'categories', label: 'Catégories', icon: Dumbbell },
     { id: 'challenges', label: 'Défis', icon: Trophy },
+    { id: 'rank_quests', label: 'Rangs', icon: Swords },
     { id: 'products', label: 'Boutique', icon: ShoppingBag },
     { id: 'community', label: 'Club', icon: MessageSquare },
     { id: 'security', label: 'Accès', icon: KeyRound },
@@ -470,9 +481,9 @@ export const CoachPortalApp: React.FC<CoachPortalAppProps> = ({
           </div>
         </div>
 
-        {/* Clean 5-Section Portal Tab Strip */}
+        {/* Clean 6-Section Portal Tab Strip */}
         <div className="max-w-3xl mx-auto px-4 pb-2.5">
-          <div className="grid grid-cols-5 gap-1 p-1 rounded-2xl bg-zinc-950 border border-zinc-800/90">
+          <div className="grid grid-cols-6 gap-1 p-1 rounded-2xl bg-zinc-950 border border-zinc-800/90">
             {portalTabs.map((t) => {
               const Icon = t.icon;
               const active = portalTab === t.id;
@@ -516,6 +527,17 @@ export const CoachPortalApp: React.FC<CoachPortalAppProps> = ({
             onToggleProductStock={onToggleProductStock}
             onDeleteProduct={onDeleteProduct}
             onUpdateWhatsappPhone={onUpdateWhatsappPhone}
+          />
+        )}
+
+        {portalTab === 'rank_quests' && (
+          <CoachRankQuestsAdmin
+            trials={state.ascensionTrials}
+            rulesConfig={state.rankRulesConfig}
+            onSaveTrial={onSaveAscensionTrial}
+            onResetTrials={onResetAscensionTrials}
+            onSaveRulesConfig={onSaveRankRulesConfig}
+            onPreviewWorkout={onPreviewWorkout}
           />
         )}
 

@@ -129,7 +129,7 @@ export const ASCENSION_TRIALS: AscensionTrialSpec[] = [
     requiredFastSessions: 0,
     rewardXp: 280,
     rewardTitle: 'Rang B+ • Foudre',
-    coverImage: '/images/focus/coach-arm-2.jpg',
+    coverImage: '/images/focus/coach-arm-3.jpg',
     bossWorkout: {
       id: 'boss-b-plus',
       name: 'Boss B+ — Épreuve de la Foudre',
@@ -163,7 +163,7 @@ export const ASCENSION_TRIALS: AscensionTrialSpec[] = [
     requiredFastSessions: 1,
     rewardXp: 340,
     rewardTitle: 'Rang B PRIME • Chasseur Prime',
-    coverImage: '/images/focus/coach-back-2.jpg',
+    coverImage: '/images/focus/coach-shoulder-3.jpg',
     bossWorkout: {
       id: 'boss-b-prime',
       name: 'Boss B PRIME — Chasseur Ultime',
@@ -232,7 +232,7 @@ export const ASCENSION_TRIALS: AscensionTrialSpec[] = [
     requiredFastSessions: 2,
     rewardXp: 460,
     rewardTitle: 'Rang A+ • Apex',
-    coverImage: '/images/focus/coach-chest-3.jpg',
+    coverImage: '/images/focus/coach-bench-press.jpg',
     bossWorkout: {
       id: 'boss-a-plus',
       name: 'Boss A+ — Épreuve Apex',
@@ -267,7 +267,7 @@ export const ASCENSION_TRIALS: AscensionTrialSpec[] = [
     requiredFastSessions: 2,
     rewardXp: 540,
     rewardTitle: 'Rang A PRIME • Prédateur Prime',
-    coverImage: '/images/focus/coach-abs-3.jpg',
+    coverImage: '/images/focus/coach-abs-1.jpg',
     bossWorkout: {
       id: 'boss-a-prime',
       name: 'Boss A PRIME — Prédateur Ultime',
@@ -397,8 +397,53 @@ export const ASCENSION_TRIALS: AscensionTrialSpec[] = [
   },
 ];
 
-export function getAscensionTrialForTarget(targetCode: RankCode): AscensionTrialSpec | null {
-  return ASCENSION_TRIALS.find((t) => t.toCode === targetCode) ?? null;
+export function cloneDefaultAscensionTrials(): AscensionTrialSpec[] {
+  return ASCENSION_TRIALS.map((t) => ({
+    ...t,
+    bossWorkout: {
+      ...t.bossWorkout,
+      exercises: t.bossWorkout.exercises.map((e) => ({ ...e })),
+    },
+  }));
+}
+
+export function mergeAscensionTrials(custom?: AscensionTrialSpec[] | null): AscensionTrialSpec[] {
+  const defaults = cloneDefaultAscensionTrials();
+  if (!Array.isArray(custom) || custom.length === 0) return defaults;
+  const byTarget = new Map<RankCode, AscensionTrialSpec>();
+  for (const item of custom) {
+    if (item && item.toCode && item.bossWorkout && Array.isArray(item.bossWorkout.exercises)) {
+      byTarget.set(item.toCode, item);
+    }
+  }
+  return defaults.map((def) => {
+    const ov = byTarget.get(def.toCode);
+    if (!ov) return def;
+    return {
+      ...def,
+      ...ov,
+      id: def.id,
+      fromCode: def.fromCode,
+      toCode: def.toCode,
+      bossWorkout: {
+        ...def.bossWorkout,
+        ...ov.bossWorkout,
+        id: def.bossWorkout.id,
+        exercises:
+          ov.bossWorkout.exercises.length > 0
+            ? ov.bossWorkout.exercises.map((e) => ({ ...e }))
+            : def.bossWorkout.exercises,
+      },
+    };
+  });
+}
+
+export function getAscensionTrialForTarget(
+  targetCode: RankCode,
+  trials?: AscensionTrialSpec[]
+): AscensionTrialSpec | null {
+  const list = trials && trials.length > 0 ? trials : ASCENSION_TRIALS;
+  return list.find((t) => t.toCode === targetCode) ?? null;
 }
 
 export interface AscensionGateStatus {
@@ -430,7 +475,8 @@ export interface AscensionGateStatus {
  */
 export function computeAscensionGateStatus(
   rawRankDays: number,
-  discipline?: RankDisciplineState
+  discipline?: RankDisciplineState,
+  customTrials?: AscensionTrialSpec[]
 ): AscensionGateStatus {
   const days = Math.max(0, Math.round(rawRankDays * 10) / 10);
   const cleared = new Set<RankCode>(discipline?.clearedTrialTargets ?? []);
@@ -451,7 +497,7 @@ export function computeAscensionGateStatus(
 
   const effectiveTier = STREAK_RANK_LADDER[idx];
   const nextTier = STREAK_RANK_LADDER[idx + 1] ?? null;
-  const trial = nextTier ? getAscensionTrialForTarget(nextTier.code) : null;
+  const trial = nextTier ? getAscensionTrialForTarget(nextTier.code, customTrials) : null;
 
   if (!nextTier || !trial) {
     return {

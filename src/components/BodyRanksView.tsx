@@ -34,11 +34,7 @@ import {
   todayISO,
   uid,
 } from '../engine/trainingEngine';
-import {
-  MISSED_SESSIONS_DEMOTION_THRESHOLD,
-  SPEED_BONUS_DAYS_REDUCTION,
-  SPEED_BONUS_SESSIONS_PER_WEEK,
-} from '../engine/rankMechanics';
+import { mergeRankRulesConfig } from '../engine/rankMechanics';
 import { computeAscensionGateStatus } from '../engine/ascensionQuests';
 import { MuscleBodyMap } from './MuscleBodyMap';
 import { VectorGlyph } from './Icons';
@@ -95,9 +91,14 @@ export const BodyRanksView: React.FC<BodyRanksViewProps> = ({
     () => getEffectiveRankDays(state.profile, state.workouts, state.restDays),
     [state.profile, state.workouts, state.restDays]
   );
+  const rules = useMemo(
+    () => mergeRankRulesConfig(state.rankRulesConfig),
+    [state.rankRulesConfig]
+  );
+  const speedDaysLabel = String(rules.speedBonusDaysReduction).replace('.', ',');
   const ascensionGate = useMemo(
-    () => computeAscensionGateStatus(consecutiveDays, state.rankDiscipline),
-    [consecutiveDays, state.rankDiscipline]
+    () => computeAscensionGateStatus(consecutiveDays, state.rankDiscipline, state.ascensionTrials),
+    [consecutiveDays, state.rankDiscipline, state.ascensionTrials]
   );
   const streakRank = useMemo(
     () => ({
@@ -419,33 +420,40 @@ export const BodyRanksView: React.FC<BodyRanksViewProps> = ({
             </section>
           )}
 
-          {/* Discipline, Speed Bonus (-1,5j) & Anti-Cheat Rules Panel */}
+          {/* Discipline, Speed Bonus & Anti-Cheat Rules Panel */}
           <section className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
             <div className="rounded-2xl bg-[#111115] border border-zinc-800/80 p-3.5 space-y-2">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-[11px] font-extrabold uppercase tracking-wider text-amber-400 flex items-center gap-1.5">
-                  <Zap className="w-3.5 h-3.5 fill-amber-400" /> Bonus Vitesse (-{String(SPEED_BONUS_DAYS_REDUCTION).replace('.', ',')}j)
+                  <Zap className="w-3.5 h-3.5 fill-amber-400" /> Bonus Vitesse (-{speedDaysLabel}j)
                 </span>
                 <span className="text-[10px] font-black text-emerald-400">
                   {discipline?.speedBonusClaimedThisWeek
                     ? 'Acquis'
-                    : `${fastCountThisWeek}/${SPEED_BONUS_SESSIONS_PER_WEEK} cette sem.`}
+                    : `${fastCountThisWeek}/${rules.speedBonusSessionsPerWeek} cette sem.`}
                 </span>
               </div>
-              <div className="grid grid-cols-4 gap-1">
-                {[1, 2, 3, 4].map((slot) => (
-                  <div
-                    key={slot}
-                    className={`h-1.5 rounded-full ${
-                      slot <= fastCountThisWeek || discipline?.speedBonusClaimedThisWeek
-                        ? 'bg-emerald-400'
-                        : 'bg-zinc-800'
-                    }`}
-                  />
-                ))}
+              <div
+                className="grid gap-1"
+                style={{
+                  gridTemplateColumns: `repeat(${Math.max(1, rules.speedBonusSessionsPerWeek)}, minmax(0, 1fr))`,
+                }}
+              >
+                {Array.from({ length: Math.max(1, rules.speedBonusSessionsPerWeek) }, (_, i) => i + 1).map(
+                  (slot) => (
+                    <div
+                      key={slot}
+                      className={`h-1.5 rounded-full ${
+                        slot <= fastCountThisWeek || discipline?.speedBonusClaimedThisWeek
+                          ? 'bg-emerald-400'
+                          : 'bg-zinc-800'
+                      }`}
+                    />
+                  )
+                )}
               </div>
               <p className="text-[10.5px] text-zinc-400 leading-snug">
-                Termine 4 séances/semaine plus vite que prévu (ex : 10 min pour 15 min) avec contrôle Anti-Triche ≥ 85% pour gagner 1,5j d’avance.
+                Termine {rules.speedBonusSessionsPerWeek} séance{rules.speedBonusSessionsPerWeek > 1 ? 's' : ''}/semaine plus vite que prévu ({rules.speedMinRatioPct}–{rules.speedMaxRatioPct}% du temps) avec contrôle Anti-Triche ≥ 85% pour gagner {speedDaysLabel}j d’avance.
               </p>
             </div>
 
@@ -456,28 +464,35 @@ export const BodyRanksView: React.FC<BodyRanksViewProps> = ({
                 </span>
                 <span
                   className={`text-[10px] font-black ${
-                    missedThisWeek >= 2
+                    missedThisWeek >= Math.max(1, rules.missedSessionsDemotionThreshold - 1)
                       ? 'text-rose-400'
                       : missedThisWeek === 1
                       ? 'text-amber-400'
                       : 'text-emerald-400'
                   }`}
                 >
-                  {missedThisWeek}/{MISSED_SESSIONS_DEMOTION_THRESHOLD} manquées
+                  {missedThisWeek}/{rules.missedSessionsDemotionThreshold} manquées
                 </span>
               </div>
-              <div className="grid grid-cols-3 gap-1">
-                {[1, 2, 3].map((slot) => (
-                  <div
-                    key={slot}
-                    className={`h-1.5 rounded-full ${
-                      slot <= missedThisWeek ? 'bg-rose-500' : 'bg-zinc-800'
-                    }`}
-                  />
-                ))}
+              <div
+                className="grid gap-1"
+                style={{
+                  gridTemplateColumns: `repeat(${Math.max(1, rules.missedSessionsDemotionThreshold)}, minmax(0, 1fr))`,
+                }}
+              >
+                {Array.from({ length: Math.max(1, rules.missedSessionsDemotionThreshold) }, (_, i) => i + 1).map(
+                  (slot) => (
+                    <div
+                      key={slot}
+                      className={`h-1.5 rounded-full ${
+                        slot <= missedThisWeek ? 'bg-rose-500' : 'bg-zinc-800'
+                      }`}
+                    />
+                  )
+                )}
               </div>
               <p className="text-[10.5px] text-zinc-400 leading-snug">
-                À partir de 3 séances successives manquées dans la même semaine, tu redescends au rang précédent (Quête de reconquête en 2–3j).
+                À partir de {rules.missedSessionsDemotionThreshold} séances successives manquées dans la même semaine, tu redescends au rang précédent (Quête de reconquête en {rules.redemptionLowDays === rules.redemptionHighDays ? `${rules.redemptionLowDays}j` : `${rules.redemptionLowDays}–${rules.redemptionHighDays}j`}).
               </p>
             </div>
           </section>
