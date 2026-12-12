@@ -24,6 +24,7 @@ import {
 } from 'lucide-react';
 import {
   AppState,
+  AscensionTrialSpec,
   FriendDuel,
   FriendQuest,
   RankCode,
@@ -46,6 +47,8 @@ import {
 } from '../engine/trainingEngine';
 import { AthleteAvatar } from './AthleteAvatar';
 import { RankBadgeSvg } from './RankBadgeSvg';
+import { AscensionTrialCard } from './AscensionTrialCard';
+import { computeAscensionGateStatus } from '../engine/ascensionQuests';
 import { playPRCue, playSetCompleteCue, vibrate } from '../utils/audio';
 
 interface DiscoverViewProps {
@@ -58,6 +61,7 @@ interface DiscoverViewProps {
   } | null;
   onClearPrefillChallenge?: () => void;
   onSelectWorkout: (tpl: WorkoutTemplate, coverImage?: string) => void;
+  onStartAscensionTrial?: (trial: AscensionTrialSpec) => void;
   onOpenAntiExcuse: () => void;
   onSaveCustomTemplate: (tpl: WorkoutTemplate) => void;
   onDeleteCustomTemplate: (id: string) => void;
@@ -142,6 +146,7 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
   prefillChallenge,
   onClearPrefillChallenge,
   onSelectWorkout,
+  onStartAscensionTrial,
   onOpenAntiExcuse,
   onSaveCustomTemplate,
   onDeleteCustomTemplate,
@@ -201,7 +206,19 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
     [state.profile, state.workouts, state.restDays]
   );
 
-  const userRank = useMemo(() => getStreakRank(consecutiveDays), [consecutiveDays]);
+  const ascensionGate = useMemo(
+    () => computeAscensionGateStatus(consecutiveDays, state.rankDiscipline),
+    [consecutiveDays, state.rankDiscipline]
+  );
+  const userRank = useMemo(
+    () => ({
+      current: ascensionGate.effectiveTier,
+      next: ascensionGate.nextTier,
+      daysToNext: ascensionGate.daysRemaining,
+      progressPct: ascensionGate.progressPct,
+    }),
+    [ascensionGate]
+  );
   const activeRedemption =
     state.rankDiscipline?.activeRedemptionQuest &&
     !state.rankDiscipline.activeRedemptionQuest.completed &&
@@ -474,6 +491,19 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
                 </div>
               </div>
             </section>
+          )}
+
+          {/* QUÊTE D'ASCENSION POUR PASSER AU RANG SUPÉRIEUR */}
+          {onStartAscensionTrial && (
+            <AscensionTrialCard
+              gate={ascensionGate}
+              attemptsCount={
+                ascensionGate.trial
+                  ? state.rankDiscipline?.trialAttemptsByTarget?.[ascensionGate.trial.toCode] ?? 0
+                  : 0
+              }
+              onStartTrial={onStartAscensionTrial}
+            />
           )}
 
           {/* 0. DÉFIS OFFICIELS LANCÉS PAR COACH ZE (Noël, Fin d'Année, Abdos 1 Mois...) */}

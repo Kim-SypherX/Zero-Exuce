@@ -8,6 +8,7 @@ import {
 } from 'lucide-react';
 import {
   AppState,
+  AscensionTrialSpec,
   BodyMeasurement,
   CompletedWorkout,
   ProgressPhoto,
@@ -24,6 +25,7 @@ interface ReportViewProps {
   onLogRestDay: () => void;
   onOpenShareCard: (workout: CompletedWorkout) => void;
   onStartMuscleFocus: (tpl: WorkoutTemplate) => void;
+  onStartAscensionTrial?: (trial: AscensionTrialSpec) => void;
   onAddMeasurement: (m: BodyMeasurement) => void;
   onAddProgressPhoto: (p: ProgressPhoto) => void;
   onSimulateStreakDay?: () => void;
@@ -45,6 +47,7 @@ export const ReportView: React.FC<ReportViewProps> = ({
   onLogRestDay,
   onOpenShareCard,
   onStartMuscleFocus,
+  onStartAscensionTrial,
   onAddMeasurement,
   onAddProgressPhoto,
   onSimulateStreakDay,
@@ -267,6 +270,7 @@ export const ReportView: React.FC<ReportViewProps> = ({
           state={state}
           initialView={initialBodyView}
           onStartMuscleFocus={onStartMuscleFocus}
+          onStartAscensionTrial={onStartAscensionTrial}
           onAddMeasurement={onAddMeasurement}
           onAddProgressPhoto={onAddProgressPhoto}
           onSimulateStreakDay={onSimulateStreakDay}

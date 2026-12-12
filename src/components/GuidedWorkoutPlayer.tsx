@@ -4,6 +4,8 @@ import {
   Volume2,
   VolumeX,
   Music,
+  Sliders,
+  Swords,
   HelpCircle,
   Check,
   SkipBack,
@@ -39,11 +41,10 @@ import {
   announceCountdownTick,
   announceExerciseGo,
   announceHalfway,
+  announceReadyIntro,
   announceRestAndNext,
   announceWorkoutComplete,
-  cleanExerciseNameForSpeech,
   gymBeat,
-  speakCoach,
   stopCoachVoice,
   unlockWorkoutAudio,
 } from '../utils/workoutCoachAudio';
@@ -65,8 +66,8 @@ type PlayerPhase = 'ready' | 'exercise' | 'rest';
 const READY_START_SEC = 5;
 
 const MUSIC_LABELS: Record<GymMusicStyle, string> = {
-  hybrid: 'Club',
-  trap: 'Trap',
+  afro_drill: 'Afro-Drill',
+  dark_phonk: 'Phonk',
   off: 'Off',
 };
 
@@ -100,7 +101,11 @@ export const GuidedWorkoutPlayer: React.FC<GuidedWorkoutPlayerProps> = ({
   const [timerPaused, setTimerPaused] = useState(false);
   const [restSec, setRestSec] = useState(25);
   const [voiceOn, setVoiceOn] = useState(true);
-  const [musicStyle, setMusicStyle] = useState<GymMusicStyle>('hybrid');
+  const [musicStyle, setMusicStyle] = useState<GymMusicStyle>('afro_drill');
+  const [musicVolumePct, setMusicVolumePct] = useState<number>(() =>
+    Math.round(gymBeat.getVolume() * 100)
+  );
+  const [showAudioMixer, setShowAudioMixer] = useState(false);
   const [showAdjuster, setShowAdjuster] = useState(false);
   const [showInfo, setShowInfo] = useState(false);
   const [prToast, setPrToast] = useState<string | null>(null);
@@ -161,16 +166,17 @@ export const GuidedWorkoutPlayer: React.FC<GuidedWorkoutPlayerProps> = ({
   const hardBlockSec = isTimed ? 0 : Math.max(4, Math.round(minHumanSec * 0.55));
   const tempoLocked = phase === 'exercise' && !isTimed && stepElapsedSec < hardBlockSec;
 
-  // Start gym music + initial voice prep on mount; stop cleanly on unmount
+  // Start mastered gym music + natural male Coach intro on mount; stop cleanly on unmount
   useEffect(() => {
-    unlockWorkoutAudio();
-    gymBeat.start(musicStyle, 'ready');
+    const exIds = activeWorkout.exercises.map((e) => e.exerciseId);
+    unlockWorkoutAudio(exIds);
+    gymBeat.setVolume(musicVolumePct / 100);
+    void gymBeat.start(musicStyle, 'ready');
 
     const firstAex = activeWorkout.exercises[0];
     const firstEx = firstAex ? EXERCISE_MAP[firstAex.exerciseId] : undefined;
     if (voiceOnRef.current && firstEx) {
-      const cleanName = cleanExerciseNameForSpeech(firstEx.name);
-      speakCoach(`En place ! Premier exercice : ${cleanName}.`, { priority: true, rate: 1.05 });
+      announceReadyIntro(firstEx.id, firstEx.name, true);
     }
 
     return () => {
@@ -179,8 +185,9 @@ export const GuidedWorkoutPlayer: React.FC<GuidedWorkoutPlayerProps> = ({
     };
   }, []);
 
-  // Sync gym beat style & phase energy live
+  // Sync gym beat style, volume & phase energy live
   useEffect(() => {
+    gymBeat.setVolume(musicVolumePct / 100);
     if (musicStyle === 'off') {
       gymBeat.stop();
       return;
@@ -191,9 +198,9 @@ export const GuidedWorkoutPlayer: React.FC<GuidedWorkoutPlayerProps> = ({
         : phase === 'rest' || timerPaused
         ? 'rest'
         : 'ready';
-    gymBeat.start(musicStyle, energy);
+    void gymBeat.start(musicStyle, energy);
     gymBeat.setEnergy(energy);
-  }, [musicStyle, phase, timerPaused]);
+  }, [musicStyle, musicVolumePct, phase, timerPaused]);
 
   // Track elapsed workout clock (monotonic)
   useEffect(() => {
@@ -311,11 +318,13 @@ export const GuidedWorkoutPlayer: React.FC<GuidedWorkoutPlayerProps> = ({
 
     if (announceGo && ex && st) {
       announceExerciseGo({
+        exerciseId: ex.id,
         exerciseName: ex.name,
         targetRepsOrSec: targetVal,
         isTimed: Boolean(stepTimed),
         setIdx: st.setIdx,
         totalSets: st.totalSetsInEx,
+        isAscensionTrial: Boolean(activeWorkoutRef.current.ascensionTrialTarget && idx === 0),
         voiceOn: voiceOnRef.current,
       });
     }
@@ -467,6 +476,7 @@ export const GuidedWorkoutPlayer: React.FC<GuidedWorkoutPlayerProps> = ({
         ? upcomingAex.mode === 'timed'
         : upcomingEx.loadType === 'timed';
       announceRestAndNext({
+        nextExerciseId: upcomingEx.id,
         nextName: upcomingEx.name,
         nextRepsOrSec: upcomingSet.reps,
         nextIsTimed: Boolean(upcomingTimed),
@@ -496,9 +506,9 @@ export const GuidedWorkoutPlayer: React.FC<GuidedWorkoutPlayerProps> = ({
     enterExercisePhase(nextIdx, true);
   };
 
-  const cycleMusicStyle = () => {
+  const toggleAudioMixer = () => {
     unlockWorkoutAudio();
-    setMusicStyle((prev) => (prev === 'hybrid' ? 'trap' : prev === 'trap' ? 'off' : 'hybrid'));
+    setShowAudioMixer((v) => !v);
   };
 
   const toggleVoice = () => {
@@ -584,19 +594,20 @@ export const GuidedWorkoutPlayer: React.FC<GuidedWorkoutPlayerProps> = ({
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
-            {/* Gym Beat Music Toggle (Club / Trap / Off) */}
+            {/* Gym Music & Volume Mixer Button */}
             <button
-              onClick={cycleMusicStyle}
+              onClick={toggleAudioMixer}
               className={`h-10 px-2.5 rounded-full border flex items-center gap-1.5 text-[10px] font-extrabold uppercase tracking-wider transition ${
                 musicStyle !== 'off'
                   ? 'bg-amber-500/15 border-amber-500/45 text-amber-300'
                   : 'bg-zinc-900/90 border-zinc-800 text-zinc-500'
               }`}
-              title="Musique de salle (Club / Trap / Off)"
-              aria-label="Musique de salle"
+              title="Son & Volume Musique Salle"
+              aria-label="Mixeur musique de salle"
             >
               <Music className="w-3.5 h-3.5" />
               <span>{MUSIC_LABELS[musicStyle]}</span>
+              <Sliders className="w-3 h-3 opacity-75" />
             </button>
 
             {/* Voice Coach Toggle */}
@@ -607,7 +618,7 @@ export const GuidedWorkoutPlayer: React.FC<GuidedWorkoutPlayerProps> = ({
                   ? 'bg-zinc-900/90 border-amber-500/40 text-amber-400'
                   : 'bg-zinc-900/90 border-zinc-800 text-zinc-500'
               }`}
-              title="Voix Coach & Détonateur"
+              title="Voix Coach Homme & Détonateur"
               aria-label="Voix Coach"
             >
               {voiceOn ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
@@ -622,6 +633,86 @@ export const GuidedWorkoutPlayer: React.FC<GuidedWorkoutPlayerProps> = ({
             </button>
           </div>
         </div>
+
+        {/* Ascension Boss Trial Live Banner */}
+        {activeWorkout.ascensionTrialTarget && (
+          <div className="max-w-xl w-full mx-auto mt-2 flex items-center justify-between gap-2 px-3 py-1.5 rounded-xl bg-rose-500/15 border border-rose-500/45 text-[10.5px] font-extrabold uppercase tracking-wider">
+            <span className="text-rose-300 flex items-center gap-1.5 truncate">
+              <Swords className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+              Épreuve Boss → Rang {activeWorkout.ascensionTrialTarget}
+            </span>
+            {activeWorkout.ascensionTimeLimitMin && (
+              <span
+                className={`shrink-0 ${
+                  workoutElapsedSec > activeWorkout.ascensionTimeLimitMin * 60
+                    ? 'text-rose-400'
+                    : 'text-amber-300'
+                }`}
+              >
+                Max {activeWorkout.ascensionTimeLimitMin}:00 • 0 skip
+              </span>
+            )}
+          </div>
+        )}
+
+        {/* Inline Gym Sound & Volume Mixer Popover */}
+        {showAudioMixer && (
+          <div className="max-w-xl w-full mx-auto mt-2 p-3.5 rounded-2xl bg-[#0D0D12]/95 border border-amber-500/35 shadow-2xl space-y-3 animate-pop-in z-20">
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] font-extrabold uppercase tracking-wider text-amber-400 flex items-center gap-1.5">
+                <Music className="w-3.5 h-3.5" /> Ambiance Salle & Volume
+              </span>
+              <button
+                onClick={() => setShowAudioMixer(false)}
+                className="w-6 h-6 rounded-full bg-zinc-900 flex items-center justify-center text-zinc-400"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-3 gap-1.5">
+              {(
+                [
+                  { id: 'afro_drill', label: 'Afro-Drill', sub: '132 BPM' },
+                  { id: 'dark_phonk', label: 'Dark Phonk', sub: '128 BPM' },
+                  { id: 'off', label: 'Silence', sub: 'Voix seule' },
+                ] as { id: GymMusicStyle; label: string; sub: string }[]
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  onClick={() => {
+                    unlockWorkoutAudio();
+                    setMusicStyle(opt.id);
+                  }}
+                  className={`py-2 px-2 rounded-xl border text-center transition ${
+                    musicStyle === opt.id
+                      ? 'bg-amber-500/20 border-amber-400 text-white'
+                      : 'bg-zinc-950 border-zinc-800 text-zinc-400'
+                  }`}
+                >
+                  <div className="text-xs font-extrabold">{opt.label}</div>
+                  <div className="text-[9.5px] opacity-70">{opt.sub}</div>
+                </button>
+              ))}
+            </div>
+
+            <div className="space-y-1">
+              <div className="flex items-center justify-between text-[11px] font-bold">
+                <span className="text-zinc-300">Volume musique</span>
+                <span className="text-amber-400">{musicVolumePct}%</span>
+              </div>
+              <input
+                type="range"
+                min={0}
+                max={100}
+                step={5}
+                value={musicVolumePct}
+                onChange={(e) => setMusicVolumePct(Number(e.target.value))}
+                className="w-full accent-amber-400 cursor-pointer"
+              />
+            </div>
+          </div>
+        )}
 
         {/* Center Animated Exercise Figure */}
         <div className="flex-1 flex items-center justify-center px-4">

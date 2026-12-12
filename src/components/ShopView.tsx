@@ -16,7 +16,8 @@ import {
 } from 'lucide-react';
 import { AppState, CoachProduct, ProductCategory, RankLetter } from '../types';
 import { buildWhatsappOrderUrl, formatFcfa } from '../engine/coachAdminEngine';
-import { getEffectiveRankDays, getStreakRank } from '../engine/trainingEngine';
+import { getEffectiveRankDays } from '../engine/trainingEngine';
+import { computeAscensionGateStatus } from '../engine/ascensionQuests';
 import { COACH_AVATAR_URL, COACH_NAME } from '../engine/communityEngine';
 import { AthleteAvatar } from './AthleteAvatar';
 import { playSetCompleteCue, vibrate } from '../utils/audio';
@@ -53,7 +54,12 @@ export const ShopView: React.FC<ShopViewProps> = ({ state }) => {
     () => getEffectiveRankDays(state.profile, state.workouts, state.restDays),
     [state.profile, state.workouts, state.restDays]
   );
-  const userRank = useMemo(() => getStreakRank(consecutiveDays), [consecutiveDays]);
+  const userRank = useMemo(
+    () => ({
+      current: computeAscensionGateStatus(consecutiveDays, state.rankDiscipline).effectiveTier,
+    }),
+    [consecutiveDays, state.rankDiscipline]
+  );
 
   const getEffectivePrice = (p: CoachProduct): { finalPrice: number; discountPct: number } => {
     if (

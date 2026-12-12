@@ -119,6 +119,37 @@ export interface RedemptionQuest {
   failed?: boolean;
 }
 
+export interface AscensionTrialSpec {
+  id: string;
+  fromCode: RankCode;
+  toCode: RankCode;
+  isMajorGate: boolean; // true for E PRIME->B, B PRIME->A, A PRIME->S, S+->S PRIME
+  title: string;
+  codename: string; // e.g. "Épreuve de l'Étincelle", "Boss Chasseur", "Épreuve du Monarque"
+  difficultyLabel: string; // Always strictly harder than current rank!
+  briefing: string;
+  timeLimitMin: number; // Must finish Boss Workout within this ceiling
+  minIntegrityScore: number; // Anti-cheat integrity floor (85..95)
+  requiredCleanSessions: number; // Extra clean verified sessions required during current rank
+  requiredFastSessions: number; // Fast verified sessions required (higher ranks)
+  rewardXp: number;
+  rewardTitle: string;
+  coverImage: string;
+  bossWorkout: WorkoutTemplate;
+}
+
+export interface AscensionTrialResult {
+  trialId: string;
+  toCode: RankCode;
+  passed: boolean;
+  actualMin: number;
+  timeLimitMin: number;
+  integrityScore: number;
+  minIntegrityScore: number;
+  skippedSteps: number;
+  failureReasons: string[];
+}
+
 export interface RankDisciplineState {
   currentWeekKey: string; // YYYY-Www (Monday-based ISO week)
   missedConsecutiveThisWeek: number; // 0..3+
@@ -129,6 +160,12 @@ export interface RankDisciplineState {
   fastVerifiedDatesThisWeek: string[]; // distinct YYYY-MM-DD (max 1/day, need 4/week)
   speedBonusClaimedThisWeek: boolean;
   activeRedemptionQuest: RedemptionQuest | null;
+  // Rank Ascension Trials ("Épreuves d'Ascension")
+  clearedTrialTargets: RankCode[]; // Boss workouts defeated (can be cleared early!)
+  unlockedRankCodes: RankCode[]; // Ranks officially conquered (days + trial objectives)
+  cleanSessionsSinceLastRank: number;
+  fastSessionsSinceLastRank: number;
+  trialAttemptsByTarget: Record<string, number>;
   lastDemotionBanner?: {
     fromCode: RankCode;
     toCode: RankCode;
@@ -146,6 +183,10 @@ export interface ActiveWorkout {
   startedAt: string;
   excuseMode?: ExcuseType;
   readinessAtStart?: number;
+  ascensionTrialTarget?: RankCode;
+  ascensionTrialTitle?: string;
+  ascensionTimeLimitMin?: number;
+  ascensionMinIntegrity?: number;
   exercises: ActiveExerciseLog[];
   telemetry?: {
     monotonicSec: number;
@@ -173,6 +214,7 @@ export interface CompletedWorkout {
   microWins: string[];
   exercises: ActiveExerciseLog[];
   integrity?: WorkoutIntegrityReport;
+  ascensionResult?: AscensionTrialResult;
 }
 
 export interface RoutineExerciseSpec {

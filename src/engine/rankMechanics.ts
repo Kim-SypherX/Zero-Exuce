@@ -1,6 +1,7 @@
 import { EXERCISE_MAP } from '../data/exercises';
 import {
   ActiveWorkout,
+  AscensionTrialResult,
   CompletedWorkout,
   RankCode,
   RankDisciplineState,
@@ -13,10 +14,14 @@ import {
 import {
   STREAK_RANK_LADDER,
   getEffectiveRankDays,
-  getStreakRank,
   todayISO,
   uid,
 } from './trainingEngine';
+import {
+  computeAscensionGateStatus,
+  evaluateAscensionTrialAttempt,
+  getAscensionTrialForTarget,
+} from './ascensionQuests';
 
 export const SPEED_BONUS_SESSIONS_PER_WEEK = 4;
 export const SPEED_BONUS_DAYS_REDUCTION = 1.5;
@@ -78,6 +83,11 @@ export function createInitialRankDiscipline(dateStr = todayISO()): RankDisciplin
     fastVerifiedDatesThisWeek: [],
     speedBonusClaimedThisWeek: false,
     activeRedemptionQuest: null,
+    clearedTrialTargets: [],
+    unlockedRankCodes: ['E'],
+    cleanSessionsSinceLastRank: 0,
+    fastSessionsSinceLastRank: 0,
+    trialAttemptsByTarget: {},
     lastDemotionBanner: null,
   };
 }
@@ -392,7 +402,7 @@ export function evaluateWeeklyDiscipline(params: {
   nextDiscipline.missedDatesThisWeek = trainedToday ? [] : currentRun;
 
   // Trigger demotion if 3+ consecutive missed days occurred this week & not yet demoted this week
-  const currentTier = getStreakRank(currentRankDays).current;
+  const currentTier = computeAscensionGateStatus(currentRankDays, nextDiscipline).effectiveTier;
   if (
     maxMissedRun.length >= MISSED_SESSIONS_DEMOTION_THRESHOLD &&
     !nextDiscipline.demotedThisWeek &&
@@ -403,6 +413,9 @@ export function evaluateWeeklyDiscipline(params: {
     nextDiscipline = {
       ...nextDiscipline,
       demotedThisWeek: true,
+      unlockedRankCodes: (nextDiscipline.unlockedRankCodes ?? ['E']).filter(
+        (c) => c !== currentTier.code
+      ),
       activeRedemptionQuest: quest,
       lastDemotionBanner: {
         fromCode: currentTier.code,
@@ -444,6 +457,9 @@ export interface WorkoutRankOutcome {
   redemptionProgressed: boolean;
   redemptionCompleted: boolean;
   restoredRankCode?: RankCode;
+  ascensionResult?: AscensionTrialResult;
+  ascensionRewardXp: number;
+  awaitingTrialAtGate: boolean;
   rejectedForCheat: boolean;
 }
 
@@ -453,6 +469,7 @@ export function applyWorkoutRankProgression(params: {
   restDays: RestDayLog[];
   discipline: RankDisciplineState;
   completedWorkout: CompletedWorkout;
+  ascensionTrialTarget?: RankCode;
   todayStr?: string;
 }): WorkoutRankOutcome {
   const todayStr = params.todayStr ?? params.completedWorkout.finishedAt.slice(0, 10);
@@ -462,12 +479,20 @@ export function applyWorkoutRankProgression(params: {
     params.previousWorkouts,
     params.restDays
   );
-  const prevTier = getStreakRank(prevRankDays).current;
+  const baseDisc: RankDisciplineState = {
+    ...createInitialRankDiscipline(todayStr),
+    ...params.discipline,
+    clearedTrialTargets: [...(params.discipline.clearedTrialTargets ?? [])],
+    unlockedRankCodes: [...(params.discipline.unlockedRankCodes ?? ['E'])],
+    trialAttemptsByTarget: { ...(params.discipline.trialAttemptsByTarget ?? {}) },
+  };
+  const prevGate = computeAscensionGateStatus(prevRankDays, baseDisc);
+  const prevTier = prevGate.effectiveTier;
 
   let nextDiscipline: RankDisciplineState =
-    params.discipline.currentWeekKey !== weekKey
+    baseDisc.currentWeekKey !== weekKey
       ? {
-          ...params.discipline,
+          ...baseDisc,
           currentWeekKey: weekKey,
           missedConsecutiveThisWeek: 0,
           missedDatesThisWeek: [],
@@ -477,7 +502,7 @@ export function applyWorkoutRankProgression(params: {
           lastEvaluatedDate: todayStr,
         }
       : {
-          ...params.discipline,
+          ...baseDisc,
           missedConsecutiveThisWeek: 0,
           missedDatesThisWeek: [],
           lastEvaluatedDate: todayStr,
@@ -499,6 +524,22 @@ export function applyWorkoutRankProgression(params: {
   if (!rejectedForCheat && !alreadyTrainedToday) {
     nextRankDays = Math.round((nextRankDays + 1) * 10) / 10;
     earnedDailyRankPoint = true;
+  }
+
+  // Track clean & fast verified sessions since last rank promotion (for higher-rank Ascension Quests)
+  const isCleanSession =
+    !rejectedForCheat && (!integrity || (integrity.score >= 75 && integrity.skippedSteps === 0));
+  if (isCleanSession && !params.ascensionTrialTarget) {
+    nextDiscipline = {
+      ...nextDiscipline,
+      cleanSessionsSinceLastRank: nextDiscipline.cleanSessionsSinceLastRank + 1,
+    };
+  }
+  if (integrity?.eligibleForSpeedBonus) {
+    nextDiscipline = {
+      ...nextDiscipline,
+      fastSessionsSinceLastRank: nextDiscipline.fastSessionsSinceLastRank + 1,
+    };
   }
 
   // 2. Weekly Speed Mastery Bonus (4 fast verified sessions in same week -> -1,5j = +1.5 rank days!)
@@ -528,17 +569,38 @@ export function applyWorkoutRankProgression(params: {
     }
   }
 
-  // 3. Redemption Quest Progression (recover lost rank in 2–3 days with clean verified sessions)
+  // 3. Ascension Boss Trial Evaluation ("Épreuve d'Ascension")
+  let ascensionResult: AscensionTrialResult | undefined;
+  let ascensionRewardXp = 0;
+  if (params.ascensionTrialTarget && integrity) {
+    const trial = getAscensionTrialForTarget(params.ascensionTrialTarget);
+    if (trial) {
+      ascensionResult = evaluateAscensionTrialAttempt(trial, integrity);
+      const prevAttempts = nextDiscipline.trialAttemptsByTarget[trial.toCode] ?? 0;
+      nextDiscipline = {
+        ...nextDiscipline,
+        trialAttemptsByTarget: {
+          ...nextDiscipline.trialAttemptsByTarget,
+          [trial.toCode]: prevAttempts + 1,
+        },
+      };
+      if (ascensionResult.passed && !nextDiscipline.clearedTrialTargets.includes(trial.toCode)) {
+        nextDiscipline = {
+          ...nextDiscipline,
+          clearedTrialTargets: [...nextDiscipline.clearedTrialTargets, trial.toCode],
+        };
+        ascensionRewardXp = trial.rewardXp;
+      }
+    }
+  }
+
+  // 4. Redemption Quest Progression (recover lost rank in 2–3 days with clean verified sessions)
   let redemptionProgressed = false;
   let redemptionCompleted = false;
   let restoredRankCode: RankCode | undefined;
 
   const quest = nextDiscipline.activeRedemptionQuest;
-  const cleanForRedemption =
-    !rejectedForCheat &&
-    (!integrity || (integrity.score >= 75 && integrity.skippedSteps === 0));
-
-  if (quest && !quest.completed && !quest.failed && cleanForRedemption) {
+  if (quest && !quest.completed && !quest.failed && isCleanSession) {
     const notExpired = Date.now() <= new Date(quest.expiresAt).getTime();
     if (notExpired) {
       const nextCount = Math.min(quest.targetSessions, quest.completedSessions + 1);
@@ -552,6 +614,12 @@ export function applyWorkoutRankProgression(params: {
         redemptionCompleted = true;
         restoredRankCode = quest.lostRankCode;
         nextRankDays = Math.max(nextRankDays, quest.lostRankMinDays);
+        if (!nextDiscipline.unlockedRankCodes.includes(quest.lostRankCode)) {
+          nextDiscipline = {
+            ...nextDiscipline,
+            unlockedRankCodes: [...nextDiscipline.unlockedRankCodes, quest.lostRankCode],
+          };
+        }
       }
 
       nextDiscipline = {
@@ -567,7 +635,22 @@ export function applyWorkoutRankProgression(params: {
     }
   }
 
-  const nextTier = getStreakRank(nextRankDays).current;
+  // 5. Official Rank Promotion Check (requires BOTH days threshold AND all Ascension Quest objectives!)
+  let gateAfter = computeAscensionGateStatus(nextRankDays, nextDiscipline);
+  while (gateAfter.nextTier && gateAfter.daysReady && gateAfter.allTrialObjectivesMet) {
+    const targetCode = gateAfter.nextTier.code;
+    nextDiscipline = {
+      ...nextDiscipline,
+      unlockedRankCodes: nextDiscipline.unlockedRankCodes.includes(targetCode)
+        ? nextDiscipline.unlockedRankCodes
+        : [...nextDiscipline.unlockedRankCodes, targetCode],
+      cleanSessionsSinceLastRank: 0,
+      fastSessionsSinceLastRank: 0,
+    };
+    gateAfter = computeAscensionGateStatus(nextRankDays, nextDiscipline);
+  }
+
+  const nextTier = gateAfter.effectiveTier;
   const rankedUp = nextTier.index > prevTier.index;
   const crossedMajorRank = rankedUp && nextTier.letter !== prevTier.letter;
 
@@ -584,6 +667,10 @@ export function applyWorkoutRankProgression(params: {
     redemptionProgressed,
     redemptionCompleted,
     restoredRankCode,
+    ascensionResult,
+    ascensionRewardXp,
+    awaitingTrialAtGate: gateAfter.awaitingTrialAtGate,
     rejectedForCheat,
   };
 }
+

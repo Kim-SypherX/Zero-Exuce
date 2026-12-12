@@ -48,6 +48,7 @@ import {
   isMemberCurrentlyMuted,
 } from '../engine/communityEngine';
 import { getEffectiveRankDays, getStreakRank } from '../engine/trainingEngine';
+import { computeAscensionGateStatus } from '../engine/ascensionQuests';
 import { AthleteAvatar } from './AthleteAvatar';
 import { RankBadgeSvg } from './RankBadgeSvg';
 import { playSetCompleteCue, vibrate } from '../utils/audio';
@@ -227,7 +228,13 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
     () => getEffectiveRankDays(state.profile, state.workouts, state.restDays),
     [state.profile, state.workouts, state.restDays]
   );
-  const userRank = useMemo(() => getStreakRank(consecutiveDays), [consecutiveDays]);
+  const userRank = useMemo(() => {
+    const g = computeAscensionGateStatus(consecutiveDays, state.rankDiscipline);
+    return {
+      current: g.effectiveTier,
+      next: g.nextTier,
+    };
+  }, [consecutiveDays, state.rankDiscipline]);
 
   const latestWorkoutTag = useMemo(() => {
     const last = state.workouts[state.workouts.length - 1];

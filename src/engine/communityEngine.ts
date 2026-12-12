@@ -10,6 +10,7 @@ import {
   SquadMember,
 } from '../types';
 import { getEffectiveRankDays, getStreakRank, uid } from './trainingEngine';
+import { computeAscensionGateStatus } from './ascensionQuests';
 
 export const COACH_ID = 'sq-coach';
 export const COACH_NAME = 'Coach ZE';
@@ -245,7 +246,7 @@ function getCurrentActorInfo(state: AppState): {
     handle: state.profile.handle,
     avatarUrl: state.profile.avatarUrl,
     avatarPreset: state.profile.avatarPreset ?? 'alex',
-    rankCode: getStreakRank(consecutiveDays).current.code,
+    rankCode: computeAscensionGateStatus(consecutiveDays, state.rankDiscipline).effectiveTier.code,
     isCoach: false,
   };
 }

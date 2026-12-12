@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import {
   AppState,
+  AscensionTrialSpec,
   BodyMeasurement,
   MuscleGroup,
   ProgressPhoto,
@@ -30,7 +31,6 @@ import {
   computeMuscleHeatmap,
   formatRankDays,
   getEffectiveRankDays,
-  getStreakRank,
   todayISO,
   uid,
 } from '../engine/trainingEngine';
@@ -39,15 +39,18 @@ import {
   SPEED_BONUS_DAYS_REDUCTION,
   SPEED_BONUS_SESSIONS_PER_WEEK,
 } from '../engine/rankMechanics';
+import { computeAscensionGateStatus } from '../engine/ascensionQuests';
 import { MuscleBodyMap } from './MuscleBodyMap';
 import { VectorGlyph } from './Icons';
 import { RankBadgeSvg } from './RankBadgeSvg';
 import { AthleteAvatar } from './AthleteAvatar';
+import { AscensionTrialCard } from './AscensionTrialCard';
 
 interface BodyRanksViewProps {
   state: AppState;
   initialView?: 'anatomy' | 'ranks';
   onStartMuscleFocus: (template: WorkoutTemplate) => void;
+  onStartAscensionTrial?: (trial: AscensionTrialSpec) => void;
   onAddMeasurement: (m: BodyMeasurement) => void;
   onAddProgressPhoto: (p: ProgressPhoto) => void;
   onSimulateStreakDay?: () => void;
@@ -64,9 +67,9 @@ export const BodyRanksView: React.FC<BodyRanksViewProps> = ({
   state,
   initialView = 'anatomy',
   onStartMuscleFocus,
+  onStartAscensionTrial,
   onAddMeasurement,
   onAddProgressPhoto,
-  onSimulateStreakDay,
 }) => {
   const [view, setView] = useState<'anatomy' | 'ranks'>(initialView);
   const [bodySide, setBodySide] = useState<'front' | 'back'>('front');
@@ -92,7 +95,20 @@ export const BodyRanksView: React.FC<BodyRanksViewProps> = ({
     () => getEffectiveRankDays(state.profile, state.workouts, state.restDays),
     [state.profile, state.workouts, state.restDays]
   );
-  const streakRank = useMemo(() => getStreakRank(consecutiveDays), [consecutiveDays]);
+  const ascensionGate = useMemo(
+    () => computeAscensionGateStatus(consecutiveDays, state.rankDiscipline),
+    [consecutiveDays, state.rankDiscipline]
+  );
+  const streakRank = useMemo(
+    () => ({
+      current: ascensionGate.effectiveTier,
+      next: ascensionGate.nextTier,
+      daysToNext: ascensionGate.daysRemaining,
+      progressPct: ascensionGate.progressPct,
+      isPromotionGate: ascensionGate.effectiveTier.level === 3 && ascensionGate.nextTier !== null,
+    }),
+    [ascensionGate]
+  );
   const discipline = state.rankDiscipline;
   const activeRedemption =
     discipline?.activeRedemptionQuest &&
@@ -355,6 +371,19 @@ export const BodyRanksView: React.FC<BodyRanksViewProps> = ({
             </div>
           </section>
 
+          {/* Ascension Promotion Trial Quest (harder than current rank!) */}
+          {onStartAscensionTrial && (
+            <AscensionTrialCard
+              gate={ascensionGate}
+              attemptsCount={
+                ascensionGate.trial
+                  ? discipline?.trialAttemptsByTarget?.[ascensionGate.trial.toCode] ?? 0
+                  : 0
+              }
+              onStartTrial={onStartAscensionTrial}
+            />
+          )}
+
           {/* Active Redemption Quest Card (if demoted this week) */}
           {activeRedemption && (
             <section className="rounded-2xl bg-gradient-to-br from-rose-500/20 via-[#171115] to-[#111115] border border-rose-500/50 p-4 space-y-2.5">
@@ -509,7 +538,7 @@ export const BodyRanksView: React.FC<BodyRanksViewProps> = ({
                     {/* 3 Distinct Aura Tier Chips (Base, +, PRIME) */}
                     <div className="grid grid-cols-3 gap-1">
                       {grp.levels.map((lvl) => {
-                        const reached = consecutiveDays >= lvl.minDays;
+                        const reached = streakRank.current.index >= lvl.index;
                         const active = streakRank.current.code === lvl.code;
                         return (
                           <div

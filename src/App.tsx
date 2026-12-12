@@ -12,6 +12,7 @@ import {
 import {
   ActiveWorkout,
   AppState,
+  AscensionTrialSpec,
   BodyMeasurement,
   CoachChallenge,
   CoachCredentials,
@@ -51,6 +52,7 @@ import {
   evaluateWorkoutIntegrity,
   getISOWeekKey,
 } from './engine/rankMechanics';
+import { computeAscensionGateStatus } from './engine/ascensionQuests';
 import { unlockWorkoutAudio } from './utils/workoutCoachAudio';
 import {
   MuteDuration,
@@ -332,6 +334,7 @@ export function App() {
   const [previewWorkout, setPreviewWorkout] = useState<{
     template: WorkoutTemplate;
     coverImage: string;
+    ascensionTrial?: AscensionTrialSpec;
   } | null>(null);
   const [playerOpen, setPlayerOpen] = useState(false);
   const [antiExcuseOpen, setAntiExcuseOpen] = useState(false);
@@ -543,7 +546,20 @@ export function App() {
     [state.profile, state.workouts, state.restDays]
   );
 
-  const streakRank = useMemo(() => getStreakRank(consecutiveDays), [consecutiveDays]);
+  const ascensionGate = useMemo(
+    () => computeAscensionGateStatus(consecutiveDays, state.rankDiscipline),
+    [consecutiveDays, state.rankDiscipline]
+  );
+  const streakRank = useMemo(
+    () => ({
+      current: ascensionGate.effectiveTier,
+      next: ascensionGate.nextTier,
+      daysToNext: ascensionGate.daysRemaining,
+      progressPct: ascensionGate.progressPct,
+      isPromotionGate: ascensionGate.effectiveTier.level === 3 && ascensionGate.nextTier !== null,
+    }),
+    [ascensionGate]
+  );
 
   const defaultBaseTemplate = previewWorkout?.template ?? state.focusWorkouts[7] ?? state.focusWorkouts[0];
 
@@ -569,13 +585,23 @@ export function App() {
     });
   };
 
+  const handleStartAscensionTrial = (trial: AscensionTrialSpec) => {
+    unlockWorkoutAudio(trial.bossWorkout.exercises.map((e) => e.exerciseId));
+    setPreviewWorkout({
+      template: trial.bossWorkout,
+      coverImage: trial.coverImage,
+      ascensionTrial: trial,
+    });
+  };
+
   const handleStartGuidedWorkout = (
     template: WorkoutTemplate,
-    options?: { excuseMode?: ExcuseType }
+    options?: { excuseMode?: ExcuseType; ascensionTrial?: AscensionTrialSpec }
   ) => {
-    // Unlock Web Audio + French SpeechSynthesis directly inside user click gesture
-    unlockWorkoutAudio();
-    const active = createActiveWorkoutFromTemplate(
+    // Unlock Web Audio + preload real neural French male Coach voice clips inside user tap
+    unlockWorkoutAudio(template.exercises.map((e) => e.exerciseId));
+    const trial = options?.ascensionTrial ?? previewWorkout?.ascensionTrial;
+    const baseActive = createActiveWorkoutFromTemplate(
       template,
       state.workouts,
       state.profile.bodyweightKg,
@@ -584,6 +610,15 @@ export function App() {
         excuseMode: options?.excuseMode,
       }
     );
+    const active: ActiveWorkout = trial
+      ? {
+          ...baseActive,
+          ascensionTrialTarget: trial.toCode,
+          ascensionTrialTitle: trial.title,
+          ascensionTimeLimitMin: trial.timeLimitMin,
+          ascensionMinIntegrity: trial.minIntegrityScore,
+        }
+      : baseActive;
     setState((prev) => ({ ...prev, activeWorkout: active }));
     setPreviewWorkout(null);
     setPlayerOpen(true);
@@ -640,10 +675,25 @@ export function App() {
       restDays: state.restDays,
       discipline: state.rankDiscipline ?? createInitialRankDiscipline(),
       completedWorkout: completed,
+      ascensionTrialTarget: finalWorkout.ascensionTrialTarget,
     });
+    if (outcome.ascensionResult) {
+      completed.ascensionResult = outcome.ascensionResult;
+    }
 
-    // Enrich micro-wins with verified integrity / speed bonus / redemption info
+    // Enrich micro-wins with verified integrity / ascension / speed bonus / redemption info
     const extraWins: string[] = [];
+    if (outcome.ascensionResult) {
+      if (outcome.ascensionResult.passed) {
+        extraWins.push(
+          `Épreuve Boss ${outcome.ascensionResult.toCode} vaincue (${outcome.ascensionResult.actualMin} min / ${outcome.ascensionResult.timeLimitMin} min)`
+        );
+      } else {
+        extraWins.push(
+          `Épreuve Boss ${outcome.ascensionResult.toCode} non validée : ${outcome.ascensionResult.failureReasons[0]}`
+        );
+      }
+    }
     if (outcome.earnedSpeedBonus) {
       extraWins.push('Bonus Vitesse débloqué : -1,5j sur le temps de passage de rang');
     } else if (integrity.eligibleForSpeedBonus) {
@@ -667,7 +717,7 @@ export function App() {
     const nextWorkouts = [...state.workouts, completed];
     const nextDays = outcome.nextRankDays;
     const prevRankCode = outcome.prevRankCode;
-    const nextRank = getStreakRank(nextDays).current;
+    const nextRank = computeAscensionGateStatus(nextDays, outcome.nextDiscipline).effectiveTier;
     const rankedUp = outcome.rankedUp;
     const crossedMajorRank = outcome.crossedMajorRank;
 
@@ -728,12 +778,15 @@ export function App() {
             (outcome.rejectedForCheat ? 0 : completed.xpEarned) +
             (rankedUp ? 120 : 0) +
             (outcome.earnedSpeedBonus ? 100 : 0) +
+            outcome.ascensionRewardXp +
             challengeBonusXp,
           streakShields: prev.profile.streakShields + (crossedMajorRank ? 1 : 0),
           highestRankCode:
-            getStreakRank(nextDays).current.index >
-            getStreakRank(getEffectiveRankDays(prev.profile, prev.workouts, prev.restDays)).current
-              .index
+            nextRank.index >
+            computeAscensionGateStatus(
+              getEffectiveRankDays(prev.profile, prev.workouts, prev.restDays),
+              prev.rankDiscipline
+            ).effectiveTier.index
               ? nextRank.code
               : prev.profile.highestRankCode ?? nextRank.code,
         },
@@ -799,26 +852,45 @@ export function App() {
     const trainedToday = state.workouts.some((w) => w.finishedAt.slice(0, 10) === t);
 
     const prevDays = getEffectiveRankDays(state.profile, state.workouts, state.restDays);
-    const prevRank = getStreakRank(prevDays).current;
+    const baseDisc = state.rankDiscipline ?? createInitialRankDiscipline(t);
+    const prevGate = computeAscensionGateStatus(prevDays, baseDisc);
+    const prevRank = prevGate.effectiveTier;
     const nextRestDays = [...state.restDays, { date: t, xpEarned: 25, note: 'Repos validé' }];
 
     // Rest days protect against missed-day demotion; max 2 recovery days per week keep rank progression active
     // without allowing rest-day spamming to reach high ranks without training.
     const canAdvanceDay = !trainedToday && restDaysThisWeek < 2 && state.workouts.length > 0;
     const nextDays = canAdvanceDay ? Math.round((prevDays + 1) * 10) / 10 : prevDays;
-    const nextRank = getStreakRank(nextDays).current;
+
+    // Auto-promote on rest day ONLY if the Boss Ascension Trial & objectives for nextTier were ALREADY cleared!
+    let nextDisc = {
+      ...baseDisc,
+      missedConsecutiveThisWeek: 0,
+      missedDatesThisWeek: [],
+      lastEvaluatedDate: t,
+    };
+    let gateAfter = computeAscensionGateStatus(nextDays, nextDisc);
+    while (gateAfter.nextTier && gateAfter.daysReady && gateAfter.allTrialObjectivesMet) {
+      const targetCode = gateAfter.nextTier.code;
+      nextDisc = {
+        ...nextDisc,
+        unlockedRankCodes: nextDisc.unlockedRankCodes.includes(targetCode)
+          ? nextDisc.unlockedRankCodes
+          : [...nextDisc.unlockedRankCodes, targetCode],
+        cleanSessionsSinceLastRank: 0,
+        fastSessionsSinceLastRank: 0,
+      };
+      gateAfter = computeAscensionGateStatus(nextDays, nextDisc);
+    }
+
+    const nextRank = gateAfter.effectiveTier;
     const rankedUp = nextRank.index > prevRank.index;
     const crossedMajorRank = rankedUp && nextRank.letter !== prevRank.letter;
 
     setState((prev) => ({
       ...prev,
       restDays: nextRestDays,
-      rankDiscipline: {
-        ...(prev.rankDiscipline ?? createInitialRankDiscipline(t)),
-        missedConsecutiveThisWeek: 0,
-        missedDatesThisWeek: [],
-        lastEvaluatedDate: t,
-      },
+      rankDiscipline: nextDisc,
       rankUpFeed: rankedUp
         ? [
             buildUserPromotionBanner(prev.profile, prevRank.code, nextRank.code, Math.floor(nextDays)),
@@ -1500,6 +1572,7 @@ export function App() {
             <TrainingHomeView
               state={state}
               onSelectWorkout={handleOpenPreview}
+              onStartAscensionTrial={handleStartAscensionTrial}
               onOpenAntiExcuse={() => setAntiExcuseOpen(true)}
               onResumeActive={() => setPlayerOpen(true)}
               onCheerRankUp={handleCheerRankUp}
@@ -1514,6 +1587,7 @@ export function App() {
               prefillChallenge={prefillChallenge}
               onClearPrefillChallenge={() => setPrefillChallenge(null)}
               onSelectWorkout={handleOpenPreview}
+              onStartAscensionTrial={handleStartAscensionTrial}
               onOpenAntiExcuse={() => setAntiExcuseOpen(true)}
               onSaveCustomTemplate={handleSaveCustomTemplate}
               onDeleteCustomTemplate={handleDeleteCustomTemplate}
@@ -1559,6 +1633,7 @@ export function App() {
               onLogRestDay={handleLogRestDay}
               onOpenShareCard={(w) => setShareModalWorkout({ workout: w, justFinished: false })}
               onStartMuscleFocus={(tpl) => handleOpenPreview(tpl, '/images/coach/coach-hero.jpg')}
+              onStartAscensionTrial={handleStartAscensionTrial}
               onAddMeasurement={handleAddMeasurement}
               onAddProgressPhoto={handleAddProgressPhoto}
             />

@@ -8,6 +8,7 @@ import {
   ShieldCheck,
   ShieldAlert,
   Zap,
+  Swords,
 } from 'lucide-react';
 import { CompletedWorkout, UserProfile } from '../types';
 import { formatTonnageFun } from '../engine/trainingEngine';
@@ -105,6 +106,44 @@ export const ShareCardModal: React.FC<ShareCardModalProps> = ({
         </div>
 
         <div className="p-5 space-y-4">
+          {/* Ascension Boss Trial Result Verdict */}
+          {workout.ascensionResult && (
+            <div
+              className={`rounded-2xl p-4 border space-y-2 ${
+                workout.ascensionResult.passed
+                  ? 'bg-gradient-to-br from-amber-500/20 to-emerald-500/10 border-amber-400/60'
+                  : 'bg-rose-500/15 border-rose-500/50'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-black uppercase tracking-wider flex items-center gap-1.5 text-white">
+                  <Swords
+                    className={`w-4 h-4 ${
+                      workout.ascensionResult.passed ? 'text-amber-400' : 'text-rose-400'
+                    }`}
+                  />
+                  {workout.ascensionResult.passed
+                    ? `Épreuve Boss ${workout.ascensionResult.toCode} Vaincue !`
+                    : `Épreuve Boss ${workout.ascensionResult.toCode} Échouée`}
+                </span>
+                <span className="text-[11px] font-extrabold text-amber-300">
+                  {workout.ascensionResult.actualMin}m / {workout.ascensionResult.timeLimitMin}m max
+                </span>
+              </div>
+              {workout.ascensionResult.passed ? (
+                <p className="text-xs text-emerald-200 font-semibold">
+                  Boss maîtrisé avec {workout.ascensionResult.integrityScore}% d’intégrité et 0 série sautée.
+                </p>
+              ) : (
+                <ul className="space-y-1 text-[11px] text-rose-200">
+                  {workout.ascensionResult.failureReasons.map((r, i) => (
+                    <li key={i}>• {r}</li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
+
           {/* Anti-Cheat Integrity & Speed Bonus Summary */}
           {workout.integrity && (
             <div

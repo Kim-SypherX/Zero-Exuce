@@ -14,7 +14,7 @@ import {
   Shield,
   ChevronRight,
 } from 'lucide-react';
-import { AppState, RankCode, WorkoutTemplate } from '../types';
+import { AppState, AscensionTrialSpec, RankCode, WorkoutTemplate } from '../types';
 import {
   BODY_FOCUS_TABS,
   BodyFocusKey,
@@ -24,18 +24,20 @@ import {
 import {
   formatRankDays,
   getEffectiveRankDays,
-  getStreakRank,
 } from '../engine/trainingEngine';
 import {
   MISSED_SESSIONS_DEMOTION_THRESHOLD,
   SPEED_BONUS_SESSIONS_PER_WEEK,
 } from '../engine/rankMechanics';
+import { computeAscensionGateStatus } from '../engine/ascensionQuests';
 import { RankUpMarquee } from './RankUpMarquee';
 import { RankBadgeSvg } from './RankBadgeSvg';
+import { AscensionTrialCard } from './AscensionTrialCard';
 
 interface TrainingHomeViewProps {
   state: AppState;
   onSelectWorkout: (workout: WorkoutTemplate, coverImage?: string) => void;
+  onStartAscensionTrial?: (trial: AscensionTrialSpec) => void;
   onOpenAntiExcuse: () => void;
   onResumeActive: () => void;
   onCheerRankUp: (eventId: string) => void;
@@ -53,6 +55,7 @@ type QuickFilter = 'none' | 'recent' | 'short' | 'no_gear' | 'gear' | 'burn';
 export const TrainingHomeView: React.FC<TrainingHomeViewProps> = ({
   state,
   onSelectWorkout,
+  onStartAscensionTrial,
   onOpenAntiExcuse,
   onResumeActive,
   onCheerRankUp,
@@ -67,7 +70,19 @@ export const TrainingHomeView: React.FC<TrainingHomeViewProps> = ({
     [state.profile, state.workouts, state.restDays]
   );
 
-  const rankInfo = useMemo(() => getStreakRank(consecutiveDays), [consecutiveDays]);
+  const ascensionGate = useMemo(
+    () => computeAscensionGateStatus(consecutiveDays, state.rankDiscipline),
+    [consecutiveDays, state.rankDiscipline]
+  );
+  const rankInfo = useMemo(
+    () => ({
+      current: ascensionGate.effectiveTier,
+      next: ascensionGate.nextTier,
+      daysToNext: ascensionGate.daysRemaining,
+      progressPct: ascensionGate.progressPct,
+    }),
+    [ascensionGate]
+  );
   const discipline = state.rankDiscipline;
   const activeRedemption =
     discipline?.activeRedemptionQuest &&
@@ -184,7 +199,9 @@ export const TrainingHomeView: React.FC<TrainingHomeViewProps> = ({
               />
             </div>
             <span className="text-[10px] font-bold text-zinc-400 shrink-0">
-              {rankInfo.next
+              {ascensionGate.awaitingTrialAtGate && rankInfo.next
+                ? `Boss ${rankInfo.next.code} requis !`
+                : rankInfo.next
                 ? `${formatRankDays(rankInfo.daysToNext)} -> ${rankInfo.next.code}`
                 : 'Aura Maximale S PRIME'}
             </span>
@@ -257,6 +274,18 @@ export const TrainingHomeView: React.FC<TrainingHomeViewProps> = ({
             </span>
           </div>
         </div>
+      )}
+
+      {/* ASCENSION TRIAL CARD (Quête Boss pour passer au rang supérieur) */}
+      {onStartAscensionTrial && ascensionGate.trial && (
+        <AscensionTrialCard
+          gate={ascensionGate}
+          attemptsCount={
+            discipline?.trialAttemptsByTarget?.[ascensionGate.trial.toCode] ?? 0
+          }
+          compact
+          onStartTrial={onStartAscensionTrial}
+        />
       )}
 
       {/* Resume Active Workout Banner if minimized */}

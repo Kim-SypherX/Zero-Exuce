@@ -10,7 +10,8 @@ import {
   Lock,
 } from 'lucide-react';
 import { AppState, EquipmentCategory, UserProfile } from '../types';
-import { getEffectiveRankDays, getStreakRank } from '../engine/trainingEngine';
+import { getEffectiveRankDays } from '../engine/trainingEngine';
+import { computeAscensionGateStatus } from '../engine/ascensionQuests';
 import { navigateToCoachPortal } from '../engine/coachAuth';
 import { RankBadgeSvg } from './RankBadgeSvg';
 import { AVATAR_PRESETS, AthleteAvatar } from './AthleteAvatar';
@@ -43,7 +44,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     () => getEffectiveRankDays(state.profile, state.workouts, state.restDays),
     [state.profile, state.workouts, state.restDays]
   );
-  const streakRank = useMemo(() => getStreakRank(consecutiveDays), [consecutiveDays]);
+  const streakRank = useMemo(() => {
+    const g = computeAscensionGateStatus(consecutiveDays, state.rankDiscipline);
+    return {
+      current: g.effectiveTier,
+      next: g.nextTier,
+      daysToNext: g.daysRemaining,
+      progressPct: g.progressPct,
+    };
+  }, [consecutiveDays, state.rankDiscipline]);
 
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
