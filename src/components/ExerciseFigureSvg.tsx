@@ -1,4 +1,6 @@
 import React, { useEffect, useId, useState } from 'react';
+import { getMotionPhotoFrames } from '../data/motionPhotos';
+import { ExerciseMotionPhoto } from './ExerciseMotionPhoto';
 
 type Pt = [number, number];
 type FootMode = 'flat' | 'tiptoe' | 'pointed';
@@ -2487,6 +2489,34 @@ interface ExerciseFigureSvgProps {
 }
 
 export const ExerciseFigureSvg: React.FC<ExerciseFigureSvgProps> = ({
+  exerciseId,
+  animated = true,
+  size = 'lg',
+}) => {
+  const frames = getMotionPhotoFrames(exerciseId);
+  const [photoFailed, setPhotoFailed] = useState(false);
+
+  useEffect(() => {
+    setPhotoFailed(false);
+  }, [exerciseId]);
+
+  if (frames && !photoFailed) {
+    return (
+      <ExerciseMotionPhoto
+        frames={frames}
+        cycleMs={Math.max(1600, getMotionForExercise(exerciseId).cycleMs * 1.4)}
+        animated={animated}
+        size={size}
+        alt="Démonstration par Coach ZE"
+        onError={() => setPhotoFailed(true)}
+      />
+    );
+  }
+
+  return <ExerciseFigureVector exerciseId={exerciseId} animated={animated} size={size} />;
+};
+
+const ExerciseFigureVector: React.FC<ExerciseFigureSvgProps> = ({
   exerciseId,
   animated = true,
   size = 'lg',
