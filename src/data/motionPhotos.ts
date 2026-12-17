@@ -7,6 +7,7 @@
 export const MOTION_PHOTO_IDS: ReadonlySet<string> = new Set<string>([
   'weighted_pushups',
   'dips_chest',
+  'db_bench_press',
 ]);
 
 /** Exercises sharing the exact same movement can reuse another exercise's frames. */
